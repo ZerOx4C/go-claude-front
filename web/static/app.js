@@ -73,7 +73,7 @@ async function loadAll() {
   // 開いている詳細の状態が一覧と食い違ったら、詳細も読み直す。
   for (const view of [requestView, taskView]) {
     if (!view.detail || view.page.hidden) continue;
-    view.renderTasks();
+    view.renderLinks();
     const item = view.kind.items.find((it) => it.id === view.detail.id);
     if (item && item.status !== view.detail.status) view.reload();
   }
@@ -120,7 +120,7 @@ class DetailView {
     const $ = (cls) => root.querySelector("." + cls);
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
-      request: $("detail-request"), tasks: $("detail-tasks"), body: $("detail-body"), error: $("detail-error"),
+      links: $("detail-links"), linksLabel: $("detail-links-label"), linksList: $("detail-links-list"), body: $("detail-body"), error: $("detail-error"),
       edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
@@ -145,10 +145,10 @@ class DetailView {
     const el = this.el;
     setHeading(el.title, this.kind, this.kind.noun + "を開けませんでした");
     el.status.hidden = true;
-    for (const e of [el.created, el.request, el.body]) e.textContent = "";
+    for (const e of [el.created, el.body]) e.textContent = "";
     el.body.hidden = true;
     el.questions.hidden = true;
-    el.tasks.hidden = true;
+    el.links.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
     showError(el.error, message);
@@ -170,18 +170,9 @@ class DetailView {
     el.body.hidden = false;
     applyStatus(el.status, d.status);
     el.created.textContent = d.created ? "作成 " + d.created : "";
-    const req = d.request && KINDS.request.items.find((r) => r.id === d.request);
-    // タスクには、元の要望のページへのリンクを出す。
-    el.request.replaceChildren();
-    if (d.request) {
-      const link = document.createElement("a");
-      link.href = pageHash(KINDS.request, d.request);
-      link.textContent = req ? req.title : d.request;
-      el.request.append("元の要望: ", link);
-    }
     el.body.textContent = d.body;
     el.error.hidden = true;
-    this.renderTasks();
+    this.renderLinks();
     this.renderQuestions();
     // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
     const open = d.status === "open";
@@ -189,23 +180,28 @@ class DetailView {
     el.del.hidden = !open;
   }
 
-  // 要望には、状態の下にその要望から作ったタスクへのリンクを並べる。タスクの一覧から探す。
-  renderTasks() {
-    const tasks = this.kind === KINDS.request && this.detail
-      ? KINDS.task.items.filter((t) => t.request === this.detail.id)
-      : [];
-    this.el.tasks.hidden = tasks.length === 0;
-    this.el.tasks.replaceChildren(...tasks.map((t) => {
+  // 状態の下に、要望ならその要望から作ったタスクへの、タスクなら元の要望へのリンクを並べる。
+  // リンクの名前は一覧から探す。一覧に無ければ ID を出す。
+  renderLinks() {
+    const d = this.detail;
+    let label = "";
+    let links = [];
+    if (d && this.kind === KINDS.request) {
+      label = "対応するタスク:";
+      links = KINDS.task.items.filter((t) => t.request === d.id).map((t) => [KINDS.task, t.id, t.title]);
+    } else if (d?.request) {
+      label = "元の要望:";
+      const req = KINDS.request.items.find((r) => r.id === d.request);
+      links = [[KINDS.request, d.request, req ? req.title : d.request]];
+    }
+    this.el.links.hidden = links.length === 0;
+    this.el.linksLabel.textContent = label;
+    this.el.linksList.replaceChildren(...links.map(([kind, id, title]) => {
       const li = document.createElement("li");
-      const link = document.createElement("a");
-      link.href = pageHash(KINDS.task, t.id);
-      const icon = document.createElement("i");
-      icon.className = "ti " + KINDS.task.icon;
-      icon.setAttribute("aria-hidden", "true");
-      const status = document.createElement("span");
-      applyStatus(status, t.status);
-      link.append(icon, t.title, status);
-      li.append(link);
+      const a = document.createElement("a");
+      a.href = pageHash(kind, id);
+      a.textContent = title;
+      li.append(a);
       return li;
     }));
   }
