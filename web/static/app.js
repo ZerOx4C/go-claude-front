@@ -8,8 +8,8 @@ const POLL_INTERVAL = 1000;
 
 // 一覧の種類ごとの設定。要望は編集でき、タスクは編集できない。どちらも未着手なら削除できる。
 const KINDS = {
-  request: { api: "/api/requests", noun: "要望", editable: true },
-  task: { api: "/api/tasks", noun: "タスク", editable: false },
+  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -38,6 +38,14 @@ function applyStatus(el, status) {
 function showError(el, message) {
   el.textContent = message;
   el.hidden = false;
+}
+
+// 見出しの文字を text にし、前に一覧と同じアイコンを添える。
+function setHeading(el, kind, text) {
+  const icon = document.createElement("i");
+  icon.className = "ti " + kind.icon;
+  icon.setAttribute("aria-hidden", "true");
+  el.replaceChildren(icon, text);
 }
 
 function go(hash) {
@@ -134,7 +142,7 @@ class DetailView {
   showLoadError(message) {
     this.detail = null;
     const el = this.el;
-    el.title.textContent = this.kind.noun + "を開けませんでした";
+    setHeading(el.title, this.kind, this.kind.noun + "を開けませんでした");
     el.status.hidden = true;
     for (const e of [el.created, el.request, el.body]) e.textContent = "";
     el.body.hidden = true;
@@ -155,7 +163,7 @@ class DetailView {
   render() {
     const d = this.detail;
     const el = this.el;
-    el.title.textContent = d.title;
+    setHeading(el.title, this.kind, d.title);
     el.status.hidden = false;
     el.body.hidden = false;
     applyStatus(el.status, d.status);
@@ -329,7 +337,7 @@ async function showForm(id) {
   form.reset();
   formError.hidden = true;
   editingId = id ?? null;
-  formHeading.textContent = id ? "要望を編集" : "要望を追加";
+  setHeading(formHeading, KINDS.request, id ? "要望を編集" : "要望を追加");
   submitButton.textContent = id ? "保存" : "追加";
   submitButton.disabled = false;
   // キャンセルしたら、編集なら要望のページに、追加なら一覧に戻る。
