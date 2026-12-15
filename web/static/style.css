@@ -23,15 +23,23 @@ button.primary { background: #2a6fdb; border-color: #2a6fdb; color: #fff; }
 button.primary:hover { background: #1f5bb8; }
 button.danger { color: #b00020; border-color: #d9a0aa; }
 button.danger:hover { background: #fbecee; }
-/* 有効と無効を切り替えるボタンが、有効になっているとき。 */
-button[aria-pressed="true"] { background: #d3f0d7; border-color: #3c9a4b; color: #1d7a2e; }
-button[aria-pressed="true"]:hover { background: #c0e7c6; }
+/* 自動開始や絞り込みが有効になっているときのボタン。 */
+button[aria-pressed="true"], button.active { background: #d3f0d7; border-color: #3c9a4b; color: #1d7a2e; }
+button[aria-pressed="true"]:hover, button.active:hover { background: #c0e7c6; }
 button:disabled { opacity: 0.6; cursor: default; }
 input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 
 .panel + .panel { margin-top: 1rem; }
 .panel { border: 1px solid #999; border-radius: 8px; overflow: hidden; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.75rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
+.panel-actions { display: flex; gap: 0.4rem; }
+
+/* ボタンから開くメニュー。popovertarget のボタンを基準に、その下へ右端をそろえて出す。入りきらなければ上に出す。 */
+.menu { position-area: bottom span-left; position-try-fallbacks: flip-block; inset: auto; margin: 0.25rem 0; padding: 0.3rem; min-width: 9rem; border: 1px solid #999; border-radius: 8px; background: #fff; color: inherit; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
+.menu button, .menu label { display: flex; justify-content: flex-start; align-items: center; gap: 0.5rem; width: 100%; box-sizing: border-box; padding: 0.35rem 0.5rem; border: none; border-radius: 5px; background: none; cursor: pointer; }
+.menu button:hover, .menu label:hover { background: #eef2f9; }
+.menu input { width: auto; margin: 0; }
+.menu hr { margin: 0.3rem 0; border: none; border-top: 1px solid #ddd; }
 
 .doc-list { list-style: none; margin: 0; padding: 0; }
 .doc-list li { border-top: 1px solid #ddd; }

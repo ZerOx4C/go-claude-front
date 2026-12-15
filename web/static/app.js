@@ -6,10 +6,17 @@ const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "
 // タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
 
-// 一覧の種類ごとの設定。要望は編集でき、タスクは編集できない。どちらも未着手なら削除できる。
+// 一覧の絞り込みのプリセット。押すと、has が true を返す状態だけを選ぶ。
+const FILTER_PRESETS = [
+  { label: "すべて", has: () => true },
+  { label: "未完了", has: (status) => status !== "done" },
+  { label: "完了", has: (status) => status === "done" },
+];
+
+// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手なら削除できる。
 const KINDS = {
-  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true },
-  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false },
+  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "tasked", "done"] },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["open", "working", "asking", "done"] },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -17,6 +24,9 @@ for (const [key, kind] of Object.entries(KINDS)) {
   kind.empty = document.getElementById(key + "-empty");
   kind.error = document.getElementById(key + "-error");
   kind.items = [];
+  kind.filterButton = document.getElementById(key + "-filter");
+  kind.filterMenu = document.getElementById(key + "-filter-menu");
+  kind.shown = new Set(kind.statuses); // 一覧に出す状態
 }
 
 // fetch して、失敗ならサーバーの返した文言で例外にする。
@@ -89,8 +99,15 @@ async function loadList(kind) {
   }
 }
 
+// 一覧に出す状態なら true を返す。知らない状態は未完了とみなし、未完了の状態がすべて選ばれているときに出す。
+function isShown(kind, status) {
+  if (kind.statuses.includes(status)) return kind.shown.has(status);
+  return kind.statuses.every((s) => s === "done" || kind.shown.has(s));
+}
+
 function renderList(kind) {
-  kind.list.replaceChildren(...kind.items.map((it) => {
+  const items = kind.items.filter((it) => isShown(kind, it.status));
+  kind.list.replaceChildren(...items.map((it) => {
     const li = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
@@ -104,7 +121,55 @@ function renderList(kind) {
     li.append(button);
     return li;
   }));
-  kind.empty.hidden = kind.items.length > 0;
+  kind.empty.textContent = kind.items.length > 0
+    ? `選んだ状態の${kind.noun}はありません。`
+    : `${kind.noun}はまだありません。`;
+  kind.empty.hidden = items.length > 0;
+}
+
+// ---- 一覧の絞り込み ----
+
+// 絞り込みのメニューを作る。プリセットは状態を選び直して閉じ、状態のチェックボックスは開いたまま続けて選べる。
+// 開閉は popover に任せる。メニューの外を押すか Esc でも閉じる。
+function setupFilter(kind) {
+  const presets = FILTER_PRESETS.map(({ label, has }) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", () => {
+      kind.shown = new Set(kind.statuses.filter(has));
+      renderFilter(kind);
+      renderList(kind);
+      kind.filterMenu.hidePopover();
+    });
+    return button;
+  });
+  const statuses = kind.statuses.map((status) => {
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = status;
+    check.addEventListener("change", () => {
+      if (check.checked) kind.shown.add(status);
+      else kind.shown.delete(status);
+      renderFilter(kind);
+      renderList(kind);
+    });
+    const name = document.createElement("span");
+    applyStatus(name, status);
+    label.append(check, name);
+    return label;
+  });
+  kind.filterMenu.replaceChildren(...presets, document.createElement("hr"), ...statuses);
+  renderFilter(kind);
+}
+
+// 選んでいる状態をメニューとボタンに反映する。隠している状態があるあいだは、ボタンを緑にする。
+function renderFilter(kind) {
+  for (const check of kind.filterMenu.querySelectorAll("input")) check.checked = kind.shown.has(check.value);
+  const filtering = kind.shown.size < kind.statuses.length;
+  kind.filterButton.classList.toggle("active", filtering);
+  kind.filterButton.title = kind.noun + "の絞り込み: " + (filtering ? "有効" : "無効");
 }
 
 // ---- タスクの再生・一時停止 ----
@@ -488,5 +553,6 @@ async function route() {
 }
 
 window.addEventListener("hashchange", route);
+Object.values(KINDS).forEach(setupFilter);
 loadPlay();
 route();
