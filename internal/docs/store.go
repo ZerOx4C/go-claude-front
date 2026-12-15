@@ -61,6 +61,8 @@ type Item struct {
 	Request string `json:"request,omitempty"`
 	// Depends はタスクが依存するタスクの ID(フロントマターの depends)。依存先がすべて完了するまで作業を始めない。
 	Depends []string `json:"depends,omitempty"`
+	// Repos は対象リポジトリの名前(フロントマターの repos)。要望には複数、タスクには1つだけ記録する。
+	Repos []string `json:"repos,omitempty"`
 }
 
 // Detail は文書1件の見出し情報と本文。
@@ -119,6 +121,11 @@ func (s *Store) List() ([]Item, error) {
 // Field はフロントマターの1行。
 type Field struct{ Key, Value string }
 
+// ReposField は対象リポジトリ repos を記録する行を返す。
+func ReposField(repos ...string) Field {
+	return Field{Key: "repos", Value: formatList(repos)}
+}
+
 // Add は文書を open で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
 // ファイル名は「作成日時-slug.md」にする。同じ名前があれば slug の後ろに -2、-3… を付ける。
 func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (Item, error) {
@@ -153,6 +160,7 @@ func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (It
 		return Item{}, err
 	}
 	r.Request = document{front: front}.get("request")
+	r.Repos = parseList(document{front: front}.get("repos"))
 
 	base := t.Format("20060102-150405") + "-" + sl
 	for n := 1; ; n++ {
@@ -239,11 +247,20 @@ func (s *Store) SetDepends(id string, deps []string) error {
 	if err != nil {
 		return err
 	}
-	if len(deps) == 0 {
-		raw.del("depends")
-	} else {
-		raw.set("depends", formatList(deps))
+	raw.setList("depends", deps)
+	return s.write(id, raw)
+}
+
+// SetRepos は文書の対象リポジトリを repos にする。repos が空なら repos の行を消す。
+// 対象リポジトリはタスク化の中で決めるので、未着手でない文書も書き換える。
+func (s *Store) SetRepos(id string, repos []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, raw, err := s.readRaw(id)
+	if err != nil {
+		return err
 	}
+	raw.setList("repos", repos)
 	return s.write(id, raw)
 }
 
@@ -349,7 +366,8 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 	}
 	return Detail{
 		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"),
-			Request: raw.get("request"), Depends: parseList(raw.get("depends"))},
+			Request: raw.get("request"), Depends: parseList(raw.get("depends")),
+			Repos: parseList(raw.get("repos"))},
 		Body:      raw.body,
 		Questions: raw.questions,
 	}, raw, nil

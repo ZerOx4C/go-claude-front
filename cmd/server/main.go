@@ -36,12 +36,12 @@ func main() {
 		}
 	}
 
-	// slug、名前、タスク化、依存関係、作業は、Claude との連携ができるまで仮のものを使う。
+	// slug、名前、対象リポジトリ、タスク化、依存関係、作業は、Claude との連携ができるまで仮のものを使う。
 	titles := title.Dummy{}
 	reqStore := docs.NewStore(cfg.RequestsDir, slug.Dummy{})
 	taskStore := docs.NewStore(cfg.TasksDir, slug.Dummy{})
 	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
-		pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
+		pipeline.DummyRepoSelector{}, pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
 	if err := runner.Resume(); err != nil {
 		log.Fatalf("resume pipeline: %v", err)
 	}

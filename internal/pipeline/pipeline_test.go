@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -79,7 +80,7 @@ func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
 		tasks: docs.NewStore(filepath.Join(dir, "tasks"), slug.Dummy{}),
 		done:  make(chan string, 16),
 	}
-	e.r = NewRunner(context.Background(), e.reqs, e.tasks, b, w, p)
+	e.r = NewRunner(context.Background(), e.reqs, e.tasks, DummyRepoSelector{}, b, w, p)
 	e.r.done = func(id string) { e.done <- id }
 	return e
 }
@@ -281,6 +282,66 @@ func TestDummyAsksThenFinishes(t *testing.T) {
 	}
 	if s := e.status(t, e.reqs, req.ID); s != docs.StatusDone {
 		t.Fatalf("request status = %q", s)
+	}
+}
+
+// countingSelector は呼ばれた回数を数え、その回数を名前に入れた2つのリポジトリを返す RepoSelector。
+type countingSelector struct{ n int }
+
+func (c *countingSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
+	c.n++
+	return []string{fmt.Sprintf("repo-a%d", c.n), fmt.Sprintf("repo-b%d", c.n)}, nil
+}
+
+func TestReposRecorded(t *testing.T) {
+	e := setupWith(t, DummyBreakdowner{}, quickWorker{}, noDepends{})
+	e.r.s = &countingSelector{}
+	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	// 前のタスク化で決めた対象が残っていても、始めるときに決め直す。
+	e.reqs.SetRepos(req.ID, []string{"old"})
+	if err := e.r.StartRequest(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1) // 質問まで
+	want := []string{"repo-a1", "repo-b1"}
+	d, _ := e.reqs.Get(req.ID)
+	if d.Status != docs.StatusAsking || !slices.Equal(d.Repos, want) {
+		t.Fatalf("request = %+v", d)
+	}
+
+	// 回答のあとの再開では決め直さない。タスクにはそのうちの1つだけを記録する。
+	if err := e.r.AnswerRequest(req.ID, answerAll(d.Questions)); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusTasked || !slices.Equal(d.Repos, want) {
+		t.Fatalf("request after answer = %+v", d)
+	}
+	list, _ := e.tasks.List()
+	if len(list) != 1 || !slices.Equal(list[0].Repos, want[:1]) {
+		t.Fatalf("tasks = %+v", list)
+	}
+}
+
+type failingSelector struct{}
+
+func (failingSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
+	return nil, errors.New("boom")
+}
+
+func TestSelectReposFailureRevertsToOpen(t *testing.T) {
+	e := setup(t, quickBreakdowner{}, quickWorker{})
+	e.r.s = failingSelector{}
+	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	if err := e.r.StartRequest(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusOpen {
+		t.Fatalf("status = %q", s)
+	}
+	if list, _ := e.tasks.List(); len(list) != 0 {
+		t.Fatalf("tasks = %+v", list)
 	}
 }
 

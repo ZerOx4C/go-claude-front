@@ -201,3 +201,30 @@ func TestSetDepends(t *testing.T) {
 		t.Fatalf("SetDepends working err = %v", err)
 	}
 }
+
+func TestRepos(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir, slug.Dummy{})
+	it, err := s.Add(context.Background(), "タスク", "本文", ReposField("repo-a"))
+	if err != nil || !slices.Equal(it.Repos, []string{"repo-a"}) {
+		t.Fatalf("Add = %+v, %v", it, err)
+	}
+	// 未着手でなくても書き換えられる。
+	s.SetStatus(it.ID, StatusOpen, StatusTasking)
+	if err := s.SetRepos(it.ID, []string{"repo-a", "repo-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Get(it.ID); !slices.Equal(d.Repos, []string{"repo-a", "repo-b"}) || d.Body != "本文" {
+		t.Fatalf("after set = %+v", d)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, it.ID+".md"))
+	if !strings.Contains(string(data), "\nrepos: [repo-a, repo-b]\n") {
+		t.Fatalf("file = %s", data)
+	}
+	if err := s.SetRepos(it.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ = os.ReadFile(filepath.Join(dir, it.ID+".md")); strings.Contains(string(data), "repos") {
+		t.Fatalf("after clear = %s", data)
+	}
+}

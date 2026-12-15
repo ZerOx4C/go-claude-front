@@ -24,14 +24,31 @@ import (
 	"go-claude-front/internal/docs"
 )
 
-// Draft は作るタスク1件の名前と本文。
+// Draft は作るタスク1件の名前、本文、対象リポジトリ。
 type Draft struct {
 	Title string
 	Body  string
+	// Repo は対象リポジトリの名前。タスクの対象は1つだけにする。対象が無ければ空。
+	Repo string
+}
+
+// RepoSelector は要望の対象リポジトリを決める。タスク化を始めるときに呼ぶ。対象は複数でもよく、無ければ空を返す。
+// 将来は、要望の本文と置かれているリポジトリの状況から Claude に判断させる実装に差し替える。
+type RepoSelector interface {
+	SelectRepos(ctx context.Context, request docs.Detail) ([]string, error)
+}
+
+// DummyRepoSelector は常に "dummy-repo" を返す仮の RepoSelector。Claude との連携ができるまで使う。
+type DummyRepoSelector struct{}
+
+// SelectRepos は "dummy-repo" だけを返す。
+func (DummyRepoSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
+	return []string{"dummy-repo"}, nil
 }
 
 // Breakdowner は要望をタスクの案に分ける。
 // 利用者に尋ねたいことがあれば、案の代わりに質問を返す。request.Questions にはそれまでの質問と回答が入っている。
+// request.Repos には要望の対象リポジトリが入っている。案ごとに、その中から対象を1つ選ぶ。
 // 将来は Claude に問い合わせる実装に差し替える。
 type Breakdowner interface {
 	Breakdown(ctx context.Context, request docs.Detail) ([]Draft, []docs.Question, error)
@@ -86,6 +103,7 @@ func (p DummyPlanner) Plan(_ context.Context, tasks []docs.Item, added []string)
 
 // DummyBreakdowner は仮の Breakdowner。Claude との連携ができるまで使う。
 // Delay だけ待ってから、まだ質問していなければ仮の質問を返し、質問済みなら要望と同じ名前と本文のタスクを1件返す。
+// タスクの対象リポジトリは、要望の対象リポジトリの最初のものにする。
 type DummyBreakdowner struct {
 	Delay time.Duration
 }
@@ -98,7 +116,11 @@ func (d DummyBreakdowner) Breakdown(ctx context.Context, request docs.Detail) ([
 	if len(request.Questions) == 0 {
 		return nil, dummyQuestions("タスクの分け方"), nil
 	}
-	return []Draft{{Title: request.Title, Body: request.Body}}, nil, nil
+	draft := Draft{Title: request.Title, Body: request.Body}
+	if len(request.Repos) > 0 {
+		draft.Repo = request.Repos[0]
+	}
+	return []Draft{draft}, nil, nil
 }
 
 // DummyWorker は仮の Worker。Claude との連携ができるまで使う。
@@ -140,6 +162,7 @@ type Runner struct {
 	ctx      context.Context
 	requests *docs.Store
 	tasks    *docs.Store
+	s        RepoSelector
 	b        Breakdowner
 	w        Worker
 	p        Planner
@@ -152,8 +175,8 @@ type Runner struct {
 
 // NewRunner は Runner を一時停止モードで返す。ctx が終わると進行中の処理をやめる。
 // やめた要望やタスクは tasking・working のまま残り、次の起動の Resume で続ける。
-func NewRunner(ctx context.Context, requests, tasks *docs.Store, b Breakdowner, w Worker, p Planner) *Runner {
-	return &Runner{ctx: ctx, requests: requests, tasks: tasks, b: b, w: w, p: p, done: func(string) {}}
+func NewRunner(ctx context.Context, requests, tasks *docs.Store, s RepoSelector, b Breakdowner, w Worker, p Planner) *Runner {
+	return &Runner{ctx: ctx, requests: requests, tasks: tasks, s: s, b: b, w: w, p: p, done: func(string) {}}
 }
 
 // Playing は再生モードなら true を返す。
@@ -240,6 +263,10 @@ func (r *Runner) updateDepends(added []string) {
 func (r *Runner) StartRequest(id string) error {
 	if err := r.requests.SetStatus(id, docs.StatusOpen, docs.StatusTasking); err != nil {
 		return err
+	}
+	// 前のタスク化が失敗したあとに本文が編集されていることがあるので、対象リポジトリを決め直させる。
+	if err := r.requests.SetRepos(id, nil); err != nil {
+		log.Printf("clear repos %s: %v", id, err)
 	}
 	r.goRun(id, r.runRequest)
 	return nil
@@ -355,7 +382,7 @@ func (r *Runner) goRun(id string, run func(string)) {
 	}()
 }
 
-// runRequest は tasking の要望 id をタスクに分け、依存関係を決めてから要望を tasked にする。
+// runRequest は tasking の要望 id の対象リポジトリを決め、要望をタスクに分け、依存関係を決めてから要望を tasked にする。
 // タスク化に失敗したら要望を open に戻し、編集・削除できるようにする。
 func (r *Runner) runRequest(id string) {
 	taskIDs, questions, err := r.breakdown(id)
@@ -388,7 +415,7 @@ func (r *Runner) runRequest(id string) {
 	r.CheckRequestDone(id)
 }
 
-// breakdown は要望 id をタスクに分けて保存し、作ったタスクの ID を返す。
+// breakdown は要望 id の対象リポジトリを記録し、要望をタスクに分けて保存し、作ったタスクの ID を返す。
 // Breakdowner が質問を返したら、タスクは作らずに質問を返す。
 func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さない。
@@ -415,6 +442,17 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("get request: %w", err)
 	}
+	// 質問への回答のあとや、途中で止まったあとの再開では、記録済みの対象リポジトリをそのまま使う。
+	if len(req.Repos) == 0 {
+		repos, err := r.s.SelectRepos(r.ctx, req)
+		if err != nil {
+			return nil, nil, fmt.Errorf("select repos: %w", err)
+		}
+		if err := r.requests.SetRepos(id, repos); err != nil {
+			return nil, nil, fmt.Errorf("set repos: %w", err)
+		}
+		req.Repos = repos
+	}
 	drafts, questions, err := r.b.Breakdown(r.ctx, req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("breakdown: %w", err)
@@ -423,7 +461,11 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 		return nil, questions, nil
 	}
 	for _, d := range drafts {
-		t, err := r.tasks.Add(r.ctx, d.Title, d.Body, docs.Field{Key: "request", Value: id})
+		fields := []docs.Field{{Key: "request", Value: id}}
+		if d.Repo != "" {
+			fields = append(fields, docs.ReposField(d.Repo))
+		}
+		t, err := r.tasks.Add(r.ctx, d.Title, d.Body, fields...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("add task: %w", err)
 		}

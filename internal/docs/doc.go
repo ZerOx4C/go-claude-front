@@ -68,6 +68,15 @@ func (d *document) del(key string) {
 	d.front = front
 }
 
+// setList はフロントマターの key の値を list にする。list が空なら key の行を消す。
+func (d *document) setList(key string, list []string) {
+	if len(list) == 0 {
+		d.del(key)
+		return
+	}
+	d.set(key, formatList(list))
+}
+
 // parseList はフロントマターの「[a, b]」の形の値を要素に分ける。空の要素は除く。
 func parseList(v string) []string {
 	v = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(v), "["), "]")

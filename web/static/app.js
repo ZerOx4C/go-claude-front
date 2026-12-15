@@ -220,7 +220,7 @@ class DetailView {
     el.del.hidden = !open;
   }
 
-  // 状態の下に、関係する文書へのリンクを見出しごとに並べる。
+  // 状態の下に、関係する文書へのリンクと対象リポジトリの名前を見出しごとに並べる。
   // 要望はその要望から作ったタスク、タスクは元の要望と依存先のタスク。
   // リンクの名前は一覧から探す。一覧に無ければ ID を出す。
   renderLinks() {
@@ -233,6 +233,8 @@ class DetailView {
       if (d.request) rows.push(["元の要望:", [[KINDS.request, d.request, titleOf(KINDS.request, d.request)]]]);
       rows.push(["依存先:", (d.depends || []).map((id) => [KINDS.task, id, titleOf(KINDS.task, id)])]);
     }
+    // 対象リポジトリは開く先が無いので、リンクにせず名前だけを出す。
+    if (d) rows.push(["対象リポジトリ:", d.repos || []]);
     const shown = rows.filter(([, links]) => links.length > 0);
     this.el.links.hidden = shown.length === 0;
     this.el.links.replaceChildren(...shown.flatMap(([label, links]) => {
@@ -240,8 +242,13 @@ class DetailView {
       l.textContent = label;
       const ul = document.createElement("ul");
       ul.className = "detail-links-list";
-      ul.append(...links.map(([kind, id, title]) => {
+      ul.append(...links.map((link) => {
         const li = document.createElement("li");
+        if (typeof link === "string") {
+          li.textContent = link;
+          return li;
+        }
+        const [kind, id, title] = link;
         const a = document.createElement("a");
         a.href = pageHash(kind, id);
         a.textContent = title;
