@@ -4,6 +4,7 @@ package requests
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go-claude-front/internal/slug"
 )
 
 // StatusOpen は追加したばかりの要望のステータス。
@@ -23,7 +26,7 @@ var ErrEmptyTitle = errors.New("title is empty")
 
 // Request は要望1件の見出し情報。本文は一覧に要らないので持たない。
 type Request struct {
-	// ID はファイル名から拡張子を除いたもの(例: 20261215-094500)。
+	// ID はファイル名から拡張子を除いたもの(例: 20261215-094500-add-login-rate-limit)。
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Status  string `json:"status"`
@@ -32,14 +35,16 @@ type Request struct {
 
 // Store は dir 直下の *.md を要望として扱う。
 type Store struct {
-	dir string
-	mu  sync.Mutex // 同じ秒に追加が重なったときのファイル名の決定を直列にする
-	now func() time.Time
+	dir   string
+	slugs slug.Generator
+	mu    sync.Mutex // 同じ秒に同じ slug の追加が重なったときのファイル名の決定を直列にする
+	now   func() time.Time
 }
 
 // NewStore は dir に要望を置く Store を返す。dir は最初の追加のときに作る。
-func NewStore(dir string) *Store {
-	return &Store{dir: dir, now: time.Now}
+// ファイル名に入れる slug は slugs で作る。
+func NewStore(dir string, slugs slug.Generator) *Store {
+	return &Store{dir: dir, slugs: slugs, now: time.Now}
 }
 
 // List は要望を新しい順に返す。フォルダが無ければ空を返す。
@@ -73,12 +78,23 @@ func (s *Store) List() ([]Request, error) {
 }
 
 // Add は要望を open で保存し、保存したものを返す。
-func (s *Store) Add(title, body string) (Request, error) {
+// ファイル名は「作成日時-slug.md」にする。同じ名前があれば slug の後ろに -2、-3… を付ける。
+func (s *Store) Add(ctx context.Context, title, body string) (Request, error) {
 	title = strings.Join(strings.Fields(title), " ") // 1行に収め、前後の空白を除く
 	if title == "" {
 		return Request{}, ErrEmptyTitle
 	}
 	body = strings.TrimSpace(strings.ReplaceAll(body, "\r\n", "\n"))
+
+	// slug の取得は時間がかかりうるので、ロックの外で行う。
+	raw, err := s.slugs.Generate(ctx, title, body)
+	if err != nil {
+		return Request{}, fmt.Errorf("generate slug: %w", err)
+	}
+	sl, err := slug.Normalize(raw)
+	if err != nil {
+		return Request{}, fmt.Errorf("generate slug %q: %w", raw, err)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -92,7 +108,7 @@ func (s *Store) Add(title, body string) (Request, error) {
 		content += "\n" + body + "\n"
 	}
 
-	base := t.Format("20060102-150405")
+	base := t.Format("20060102-150405") + "-" + sl
 	for n := 1; ; n++ {
 		r.ID = base
 		if n > 1 {

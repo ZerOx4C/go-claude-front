@@ -10,6 +10,7 @@ import (
 
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/requests"
+	"go-claude-front/internal/slug"
 	"go-claude-front/web"
 )
 
@@ -30,7 +31,7 @@ func main() {
 		}
 	}
 
-	reqStore := requests.NewStore(cfg.RequestsDir)
+	reqStore := requests.NewStore(cfg.RequestsDir, slug.Dummy{}) // slug は Claude との連携ができるまで仮のものを使う
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +52,7 @@ func main() {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		created, err := reqStore.Add(in.Title, in.Body)
+		created, err := reqStore.Add(r.Context(), in.Title, in.Body)
 		if err != nil {
 			if errors.Is(err, requests.ErrEmptyTitle) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
