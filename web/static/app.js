@@ -19,34 +19,6 @@ for (const [key, kind] of Object.entries(KINDS)) {
   kind.items = [];
 }
 
-// 追加と編集で共用するダイアログ。editingId が null なら追加、ID が入っていればその要望の編集。
-const formDialog = document.getElementById("request-dialog");
-const form = document.getElementById("request-form");
-const formHeading = document.getElementById("request-form-heading");
-const titleInput = document.getElementById("request-title");
-const bodyInput = document.getElementById("request-body");
-const formError = document.getElementById("request-form-error");
-const submitButton = document.getElementById("request-submit");
-let editingId = null;
-
-// 要望とタスクで共用する詳細ダイアログ。
-const detailDialog = document.getElementById("detail-dialog");
-const detailTitle = document.getElementById("detail-title");
-const detailStatus = document.getElementById("detail-status");
-const detailCreated = document.getElementById("detail-created");
-const detailRequest = document.getElementById("detail-request");
-const detailBody = document.getElementById("detail-body");
-const detailError = document.getElementById("detail-error");
-const detailEdit = document.getElementById("detail-edit");
-const detailDelete = document.getElementById("detail-delete");
-const questionsForm = document.getElementById("detail-questions");
-const questionList = document.getElementById("detail-question-list");
-const answerError = document.getElementById("detail-answer-error");
-const answerActions = document.getElementById("detail-answer-actions");
-const answerButton = document.getElementById("detail-answer");
-let detail = null; // 詳細ダイアログに出している文書
-let detailKind = null; // その種類(KINDS の値)
-
 // fetch して、失敗ならサーバーの返した文言で例外にする。
 async function api(url, options) {
   const res = await fetch(url, options);
@@ -68,6 +40,10 @@ function showError(el, message) {
   el.hidden = false;
 }
 
+function go(hash) {
+  location.hash = hash;
+}
+
 // ---- 一覧 ----
 
 let pollTimer = null;
@@ -80,6 +56,12 @@ async function loadAll() {
     KINDS.task.items.some((t) => t.status === "working");
   if (busy) {
     pollTimer = setTimeout(loadAll, POLL_INTERVAL);
+  }
+  // 開いている詳細の状態が一覧と食い違ったら、詳細も読み直す。
+  for (const view of [requestView, taskView]) {
+    if (!view.detail || !view.visible()) continue;
+    const item = view.kind.items.find((it) => it.id === view.detail.id);
+    if (item && item.status !== view.detail.status) view.reload();
   }
 }
 
@@ -104,48 +86,139 @@ function renderList(kind) {
     const status = document.createElement("span");
     applyStatus(status, it.status);
     button.append(title, status);
-    button.addEventListener("click", () => openDetail(kind, it.id));
+    // 要望はダイアログで、タスクはページで開く。
+    button.addEventListener("click", () => {
+      if (kind === KINDS.task) go("#/tasks/" + encodeURIComponent(it.id));
+      else requestView.open(it.id);
+    });
     li.append(button);
     return li;
   }));
   kind.empty.hidden = kind.items.length > 0;
 }
 
-// ---- 詳細ダイアログ ----
+// ---- 詳細 ----
 
-async function openDetail(kind, id) {
-  try {
-    detail = await api(docURL(kind, id));
-  } catch (e) {
-    showError(kind.error, kind.noun + "を開けませんでした: " + e.message);
-    return;
+// 詳細の表示。要望のダイアログとタスクのページで共用する。
+// close は閉じるとき、deleted は削除したあと、answered は回答したあとに呼ぶ。
+class DetailView {
+  constructor(kind, root, { visible, close, deleted, answered }) {
+    this.kind = kind;
+    this.detail = null;
+    this.visible = visible;
+    this.onDeleted = deleted;
+    this.onAnswered = answered;
+    root.append(document.getElementById("detail-template").content.cloneNode(true));
+    const $ = (cls) => root.querySelector("." + cls);
+    this.el = {
+      title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
+      request: $("detail-request"), body: $("detail-body"), error: $("detail-error"),
+      edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
+      questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
+      answerActions: $("answer-actions"), answerButton: $("answer-button"),
+    };
+    this.el.close.addEventListener("click", close);
+    this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
+    this.el.del.addEventListener("click", () => this.remove());
+    this.el.questions.addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.answer();
+    });
   }
-  detailKind = kind;
-  detailTitle.textContent = detail.title;
-  applyStatus(detailStatus, detail.status);
-  detailCreated.textContent = detail.created ? "作成 " + detail.created : "";
-  const req = detail.request && KINDS.request.items.find((r) => r.id === detail.request);
-  detailRequest.textContent = detail.request ? "元の要望: " + (req ? req.title : detail.request) : "";
-  detailBody.textContent = detail.body;
-  detailError.hidden = true;
-  renderQuestions();
-  // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
-  const open = detail.status === "open";
-  detailEdit.hidden = !(open && kind.editable);
-  detailDelete.hidden = !open;
-  detailDialog.showModal();
-}
 
-// ---- 質問 ----
+  // id の文書を読んで表示する。読めなければ例外にする。
+  async load(id) {
+    this.detail = await api(docURL(this.kind, id));
+    this.render();
+  }
 
-// 詳細ダイアログの本文の下に質問を出す。質問中なら、未回答の質問に答える入力欄を出す。
-function renderQuestions() {
-  const questions = detail.questions || [];
-  questionsForm.hidden = questions.length === 0;
-  answerError.hidden = true;
-  const asking = detail.status === "asking";
-  questionList.replaceChildren(...questions.map((q, i) => renderQuestion(q, i, asking)));
-  answerActions.hidden = !(asking && questions.some((q) => !q.answer));
+  // 文書を読めなかったときに、前の表示を消して理由だけを出す。
+  showLoadError(message) {
+    this.detail = null;
+    const el = this.el;
+    el.title.textContent = this.kind.noun + "を開けませんでした";
+    el.status.hidden = true;
+    for (const e of [el.created, el.request, el.body]) e.textContent = "";
+    el.body.hidden = true;
+    el.questions.hidden = true;
+    el.edit.hidden = true;
+    el.del.hidden = true;
+    showError(el.error, message);
+  }
+
+  async reload() {
+    try {
+      await this.load(this.detail.id);
+    } catch (e) {
+      showError(this.el.error, "読み直せませんでした: " + e.message);
+    }
+  }
+
+  render() {
+    const d = this.detail;
+    const el = this.el;
+    el.title.textContent = d.title;
+    el.status.hidden = false;
+    el.body.hidden = false;
+    applyStatus(el.status, d.status);
+    el.created.textContent = d.created ? "作成 " + d.created : "";
+    const req = d.request && KINDS.request.items.find((r) => r.id === d.request);
+    el.request.textContent = d.request ? "元の要望: " + (req ? req.title : d.request) : "";
+    el.body.textContent = d.body;
+    el.error.hidden = true;
+    this.renderQuestions();
+    // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
+    const open = d.status === "open";
+    el.edit.hidden = !(open && this.kind.editable);
+    el.del.hidden = !open;
+  }
+
+  // 本文の下に質問を出す。質問中なら、未回答の質問に答える入力欄を出す。
+  renderQuestions() {
+    const questions = this.detail.questions || [];
+    const asking = this.detail.status === "asking";
+    this.el.questions.hidden = questions.length === 0;
+    this.el.answerError.hidden = true;
+    this.el.questionList.replaceChildren(...questions.map((q, i) => renderQuestion(q, i, asking)));
+    this.el.answerActions.hidden = !(asking && questions.some((q) => !q.answer));
+  }
+
+  async answer() {
+    const { answers, error } = collectAnswers(this.el.questionList);
+    if (error) {
+      showError(this.el.answerError, error);
+      return;
+    }
+    this.el.answerButton.disabled = true;
+    try {
+      this.detail = await api(docURL(this.kind, this.detail.id) + "/answers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ answers }),
+      });
+      this.onAnswered();
+      await loadAll();
+    } catch (err) {
+      showError(this.el.answerError, "回答できませんでした: " + err.message);
+    } finally {
+      this.el.answerButton.disabled = false;
+    }
+  }
+
+  async remove() {
+    const d = this.detail;
+    if (!confirm(`${this.kind.noun}「${d.title}」を削除します。元に戻せません。よろしいですか？`)) return;
+    this.el.del.disabled = true;
+    try {
+      await api(docURL(this.kind, d.id), { method: "DELETE" });
+      this.onDeleted();
+      await loadAll();
+    } catch (e) {
+      showError(this.el.error, "削除できませんでした: " + e.message);
+    } finally {
+      this.el.del.disabled = false;
+    }
+  }
 }
 
 function renderQuestion(q, index, asking) {
@@ -212,7 +285,7 @@ function renderQuestion(q, index, asking) {
 }
 
 // 未回答の質問への回答を集める。答えていない質問があればエラーの文を返す。
-function collectAnswers() {
+function collectAnswers(questionList) {
   const answers = {};
   for (const fs of questionList.querySelectorAll("fieldset")) {
     const free = fs.querySelector(".answer-free");
@@ -232,69 +305,75 @@ function collectAnswers() {
   return { answers };
 }
 
-questionsForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const { answers, error } = collectAnswers();
-  if (error) {
-    showError(answerError, error);
+// 要望の詳細はダイアログで開く。
+const requestDialog = document.getElementById("request-dialog");
+const requestView = new DetailView(KINDS.request, document.getElementById("request-detail"), {
+  visible: () => requestDialog.open,
+  close: () => requestDialog.close(),
+  deleted: () => requestDialog.close(),
+  answered: () => requestDialog.close(),
+});
+requestView.open = async function (id) {
+  try {
+    await this.load(id);
+  } catch (e) {
+    showError(KINDS.request.error, "要望を開けませんでした: " + e.message);
     return;
   }
-  answerButton.disabled = true;
-  try {
-    await api(docURL(detailKind, detail.id) + "/answers", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answers }),
-    });
-    detailDialog.close();
-    await loadAll();
-  } catch (err) {
-    showError(answerError, "回答できませんでした: " + err.message);
-  } finally {
-    answerButton.disabled = false;
-  }
+  requestDialog.showModal();
+};
+// ダイアログの外側(背景)のクリックで閉じる。
+requestDialog.addEventListener("click", (e) => {
+  if (e.target === requestDialog) requestDialog.close();
 });
 
-document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
-
-detailEdit.addEventListener("click", () => {
-  detailDialog.close();
-  openForm(detail);
+// タスクの詳細はページで開く。回答したら、そのページで回答済みの表示にする。
+const taskPage = document.getElementById("page-task");
+const taskView = new DetailView(KINDS.task, document.getElementById("task-detail"), {
+  visible: () => !taskPage.hidden,
+  close: () => go("#/"),
+  deleted: () => go("#/"),
+  answered: () => taskView.render(),
 });
+taskView.el.close.textContent = "一覧へ戻る";
 
-detailDelete.addEventListener("click", async () => {
-  if (!confirm(`${detailKind.noun}「${detail.title}」を削除します。元に戻せません。よろしいですか？`)) return;
-  detailDelete.disabled = true;
-  try {
-    await api(docURL(detailKind, detail.id), { method: "DELETE" });
-    detailDialog.close();
-    await loadAll();
-  } catch (e) {
-    showError(detailError, "削除できませんでした: " + e.message);
-  } finally {
-    detailDelete.disabled = false;
-  }
-});
+// ---- 要望の追加・編集のページ ----
 
-// ---- 追加・編集ダイアログ ----
+// 追加と編集で共用するページ。editingId が null なら追加、ID が入っていればその要望の編集。
+const form = document.getElementById("request-form");
+const formHeading = document.getElementById("request-form-heading");
+const titleInput = document.getElementById("request-title");
+const bodyInput = document.getElementById("request-body");
+const formError = document.getElementById("request-form-error");
+const submitButton = document.getElementById("request-submit");
+let editingId = null;
+// 一覧のページを出したあとに一度だけ呼ぶ処理。
+let afterList = null;
 
-// request を渡すとその要望の編集、省くと新規追加として開く。
-function openForm(request) {
+// id を渡すとその要望の編集、省くと新規追加として表示する。
+async function showForm(id) {
   form.reset();
   formError.hidden = true;
-  editingId = request ? request.id : null;
-  formHeading.textContent = request ? "要望を編集" : "要望を追加";
-  submitButton.textContent = request ? "保存" : "追加";
-  if (request) {
-    titleInput.value = request.title;
-    bodyInput.value = request.body;
+  editingId = id ?? null;
+  formHeading.textContent = id ? "要望を編集" : "要望を追加";
+  submitButton.textContent = id ? "保存" : "追加";
+  submitButton.disabled = false;
+  if (id) {
+    try {
+      const request = await api(docURL(KINDS.request, id));
+      titleInput.value = request.title;
+      bodyInput.value = request.body;
+      if (request.status !== "open") {
+        submitButton.disabled = true;
+        showError(formError, "未着手の要望だけ編集できます。");
+      }
+    } catch (e) {
+      submitButton.disabled = true;
+      showError(formError, "要望を開けませんでした: " + e.message);
+    }
   }
-  formDialog.showModal();
   titleInput.focus();
 }
-
-document.getElementById("request-add").addEventListener("click", () => openForm());
-document.getElementById("request-cancel").addEventListener("click", () => formDialog.close());
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -311,21 +390,48 @@ form.addEventListener("submit", async (e) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: titleInput.value, body: bodyInput.value }),
     });
-    formDialog.close();
-    await loadAll();
-    if (id) openDetail(KINDS.request, saved.id); // 編集したら、保存した内容を詳細ダイアログで見せる
+    // 編集したら、一覧に戻ったあとで保存した内容を詳細ダイアログで見せる。
+    if (id) afterList = () => requestView.open(saved.id);
+    go("#/");
   } catch (err) {
     showError(formError, (id ? "保存" : "追加") + "できませんでした: " + err.message);
-  } finally {
     submitButton.disabled = false;
   }
 });
 
-// ダイアログの外側(背景)のクリックで閉じる。
-for (const d of [formDialog, detailDialog]) {
-  d.addEventListener("click", (e) => {
-    if (e.target === d) d.close();
-  });
+// ---- ページの切り替え ----
+
+// URL の # の後ろとページの対応。当てはまらなければ一覧に戻す。
+const ROUTES = [
+  [/^#\/requests\/new$/, "page-request-form", () => showForm()],
+  [/^#\/requests\/([^/]+)\/edit$/, "page-request-form", (id) => showForm(id)],
+  [/^#\/tasks\/([^/]+)$/, "page-task", async (id) => {
+    try {
+      await taskView.load(id);
+    } catch (e) {
+      taskView.showLoadError(e.message);
+    }
+  }],
+  [/^(#\/?)?$/, "page-list", () => {
+    const next = afterList;
+    afterList = null;
+    next?.();
+  }],
+];
+
+async function route() {
+  if (requestDialog.open) requestDialog.close();
+  for (const [pattern, page, show] of ROUTES) {
+    const m = location.hash.match(pattern);
+    if (!m) continue;
+    for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
+    window.scrollTo(0, 0);
+    await show(...m.slice(1).map(decodeURIComponent));
+    await loadAll();
+    return;
+  }
+  go("#/");
 }
 
-loadAll();
+window.addEventListener("hashchange", route);
+route();

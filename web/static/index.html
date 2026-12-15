@@ -4,65 +4,76 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>go-claude-front</title>
+<link rel="stylesheet" href="vendor/tabler-icons/tabler-icons.min.css">
 <link rel="stylesheet" href="style.css">
 <script src="app.js" defer></script>
 </head>
 <body>
-<h1>go-claude-front</h1>
+<h1><a href="#/" class="app-title"><i class="ti ti-bolt" aria-hidden="true"></i>go-claude-front</a></h1>
 
-<section class="panel">
-  <header class="panel-header">
-    <h2>要望</h2>
-    <button id="request-add" type="button" aria-label="要望を追加">＋ 追加</button>
-  </header>
-  <p id="request-error" class="error" hidden></p>
-  <p id="request-empty" class="empty" hidden>要望はまだありません。</p>
-  <ul id="request-list" class="doc-list"></ul>
-</section>
+<!-- ページはURLの # の後ろで切り替える。サーバーへは遷移しない。 -->
+<main id="page-list" class="page" hidden>
+  <section class="panel">
+    <header class="panel-header">
+      <h2><i class="ti ti-flag" aria-hidden="true"></i>要望</h2>
+      <a href="#/requests/new" class="button" aria-label="要望を追加"><i class="ti ti-plus" aria-hidden="true"></i>追加</a>
+    </header>
+    <p id="request-error" class="error" hidden></p>
+    <p id="request-empty" class="empty" hidden>要望はまだありません。</p>
+    <ul id="request-list" class="doc-list"></ul>
+  </section>
 
-<section class="panel">
-  <header class="panel-header">
-    <h2>タスク</h2>
-  </header>
-  <p id="task-error" class="error" hidden></p>
-  <p id="task-empty" class="empty" hidden>タスクはまだありません。</p>
-  <ul id="task-list" class="doc-list"></ul>
-</section>
+  <section class="panel">
+    <header class="panel-header">
+      <h2><i class="ti ti-clipboard-check" aria-hidden="true"></i>タスク</h2>
+    </header>
+    <p id="task-error" class="error" hidden></p>
+    <p id="task-empty" class="empty" hidden>タスクはまだありません。</p>
+    <ul id="task-list" class="doc-list"></ul>
+  </section>
+</main>
 
-<dialog id="request-dialog">
-  <form id="request-form" method="dialog" class="dialog-inner">
+<main id="page-request-form" class="page" hidden>
+  <form id="request-form" class="page-inner">
     <h2 id="request-form-heading">要望を追加</h2>
     <label>名前<input id="request-title" name="title" type="text" required autocomplete="off"></label>
-    <label>内容<textarea id="request-body" name="body" rows="10"></textarea></label>
+    <label>内容<textarea id="request-body" name="body" rows="14"></textarea></label>
     <p id="request-form-error" class="error" hidden></p>
-    <div class="dialog-actions">
-      <button id="request-cancel" type="button">キャンセル</button>
+    <div class="actions">
+      <a id="request-cancel" href="#/" class="button">キャンセル</a>
       <button id="request-submit" type="submit" class="primary">追加</button>
     </div>
   </form>
+</main>
+
+<main id="page-task" class="page" hidden>
+  <div id="task-detail" class="page-inner"></div>
+</main>
+
+<dialog id="request-dialog">
+  <div id="request-detail" class="page-inner"></div>
 </dialog>
 
-<dialog id="detail-dialog">
-  <div class="dialog-inner">
-    <h2 id="detail-title"></h2>
-    <p class="detail-meta"><span id="detail-status" class="status"></span> <span id="detail-created"></span> <span id="detail-request"></span></p>
-    <div id="detail-body" class="detail-body"></div>
-    <form id="detail-questions" class="questions" hidden>
-      <h3>質問</h3>
-      <div id="detail-question-list"></div>
-      <p id="detail-answer-error" class="error" hidden></p>
-      <div id="detail-answer-actions" class="dialog-actions">
-        <button id="detail-answer" type="submit" class="primary">回答する</button>
-      </div>
-    </form>
-    <p id="detail-error" class="error" hidden></p>
-    <div class="dialog-actions">
-      <button id="detail-delete" type="button" class="danger">削除</button>
-      <span class="spacer"></span>
-      <button id="detail-edit" type="button">編集</button>
-      <button id="detail-close" type="button">閉じる</button>
+<!-- 要望の詳細ダイアログとタスクのページで共用する詳細の表示。 -->
+<template id="detail-template">
+  <h2 class="detail-title"></h2>
+  <p class="detail-meta"><span class="detail-status status"></span> <span class="detail-created"></span> <span class="detail-request"></span></p>
+  <div class="detail-body"></div>
+  <form class="questions" hidden>
+    <h3>質問</h3>
+    <div class="question-list"></div>
+    <p class="answer-error error" hidden></p>
+    <div class="answer-actions actions">
+      <button class="answer-button primary" type="submit">回答する</button>
     </div>
+  </form>
+  <p class="detail-error error" hidden></p>
+  <div class="actions">
+    <button class="detail-delete danger" type="button">削除</button>
+    <span class="spacer"></span>
+    <button class="detail-edit" type="button">編集</button>
+    <button class="detail-close" type="button">閉じる</button>
   </div>
-</dialog>
+</template>
 </body>
 </html>
