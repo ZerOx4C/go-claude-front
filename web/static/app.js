@@ -110,15 +110,13 @@ function renderList(kind) {
 // ---- タスクの再生・一時停止 ----
 
 // 再生モードでは、依存先が完了したタスクから作業を始める。一時停止モードでは新しく始めない。
-// ボタンは押したときにすることを表す。一時停止モードなら再生のアイコン、再生モードなら一時停止のアイコン。
+// ボタンのアイコンは変えず、再生モードのときは緑にして有効なことを表す。
 const playButton = document.getElementById("task-play");
 let playing = false;
 
 function renderPlay() {
-  playButton.querySelector(".ti").className = "ti " + (playing ? "ti-player-pause" : "ti-player-play");
-  const label = playing ? "タスクの開始を一時停止" : "タスクの開始を再開";
-  playButton.setAttribute("aria-label", label);
-  playButton.title = label;
+  playButton.setAttribute("aria-pressed", String(playing));
+  playButton.title = playing ? "タスクの自動開始: 有効" : "タスクの自動開始: 無効";
   playButton.hidden = false;
 }
 

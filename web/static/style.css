@@ -23,6 +23,9 @@ button.primary { background: #2a6fdb; border-color: #2a6fdb; color: #fff; }
 button.primary:hover { background: #1f5bb8; }
 button.danger { color: #b00020; border-color: #d9a0aa; }
 button.danger:hover { background: #fbecee; }
+/* 有効と無効を切り替えるボタンが、有効になっているとき。 */
+button[aria-pressed="true"] { background: #d3f0d7; border-color: #3c9a4b; color: #1d7a2e; }
+button[aria-pressed="true"]:hover { background: #c0e7c6; }
 button:disabled { opacity: 0.6; cursor: default; }
 input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 
