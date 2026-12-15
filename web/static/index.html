@@ -22,7 +22,7 @@
 
 <dialog id="request-dialog">
   <form id="request-form" method="dialog" class="dialog-inner">
-    <h2>要望を追加</h2>
+    <h2 id="request-form-heading">要望を追加</h2>
     <label>名前<input id="request-title" name="title" type="text" required autocomplete="off"></label>
     <label>内容<textarea id="request-body" name="body" rows="10"></textarea></label>
     <p id="request-form-error" class="error" hidden></p>
@@ -31,6 +31,21 @@
       <button id="request-submit" type="submit" class="primary">追加</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="detail-dialog">
+  <div class="dialog-inner">
+    <h2 id="detail-title"></h2>
+    <p class="detail-meta"><span id="detail-status" class="status"></span> <span id="detail-created"></span></p>
+    <div id="detail-body" class="detail-body"></div>
+    <p id="detail-error" class="error" hidden></p>
+    <div class="dialog-actions">
+      <button id="detail-delete" type="button" class="danger">削除</button>
+      <span class="spacer"></span>
+      <button id="detail-edit" type="button">編集</button>
+      <button id="detail-close" type="button">閉じる</button>
+    </div>
+  </div>
 </dialog>
 </body>
 </html>

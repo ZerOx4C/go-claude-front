@@ -2,6 +2,7 @@ package requests
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,5 +74,73 @@ func TestAddNormalizesSlug(t *testing.T) {
 	}
 	if _, err := NewStore(t.TempDir(), fixedSlug("日本語")).Add(context.Background(), "x", ""); err == nil {
 		t.Fatal("want error for empty slug")
+	}
+}
+
+func TestGetUpdateDelete(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s := NewStore(dir, slug.Dummy{})
+	r, err := s.Add(ctx, "元の名前", "元の本文")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := s.Get(r.ID)
+	if err != nil || d.Title != "元の名前" || d.Body != "元の本文" || d.Status != StatusOpen {
+		t.Fatalf("Get = %+v, %v", d, err)
+	}
+
+	// 知らないキーの行は編集しても残る。
+	path := filepath.Join(dir, r.ID+".md")
+	data, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "status: open\n", "status: open\nrepos: [a, b]\n", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(r.ID, "新しい名前", "新しい\r\n本文"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	want := "---\ntitle: 新しい名前\ncreated: " + r.Created + "\nstatus: open\nrepos: [a, b]\n---\n\n新しい\n本文\n"
+	if string(data) != want {
+		t.Fatalf("file = %q", data)
+	}
+	if _, err := s.Update(r.ID, " ", "x"); !errors.Is(err, ErrEmptyTitle) {
+		t.Fatalf("Update empty title err = %v", err)
+	}
+
+	if err := s.Delete(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(r.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Get after delete err = %v", err)
+	}
+}
+
+func TestNotOpenCannotChange(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir, slug.Dummy{})
+	id := "20261214-093525-tasked"
+	if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte("---\ncreated: 2026-12-14 09:35\nstatus: tasked\n---\n\n本文\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Get(id)
+	if err != nil || d.Title != id || d.Body != "本文" {
+		t.Fatalf("Get = %+v, %v", d, err)
+	}
+	if _, err := s.Update(id, "x", "y"); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("Update err = %v", err)
+	}
+	if err := s.Delete(id); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("Delete err = %v", err)
+	}
+}
+
+func TestInvalidID(t *testing.T) {
+	s := NewStore(t.TempDir(), slug.Dummy{})
+	for _, id := range []string{"", "../x", "a/b", `a\b`, ".hidden"} {
+		if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("Get(%q) err = %v", id, err)
+		}
 	}
 }
