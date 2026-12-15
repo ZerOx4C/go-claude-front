@@ -354,9 +354,10 @@ async function showForm(id) {
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (titleInput.value.trim() === "") {
-    showError(formError, "名前を入力してください。");
-    titleInput.focus();
+  // 名前は省ける。省いたら、サーバーが内容から作る。
+  if (titleInput.value.trim() === "" && bodyInput.value.trim() === "") {
+    showError(formError, "名前か内容を入力してください。");
+    bodyInput.focus();
     return;
   }
   const id = editingId;

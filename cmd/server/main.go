@@ -8,12 +8,14 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/pipeline"
 	"go-claude-front/internal/slug"
+	"go-claude-front/internal/title"
 	"go-claude-front/web"
 )
 
@@ -34,7 +36,8 @@ func main() {
 		}
 	}
 
-	// slug、タスク化、作業は、Claude との連携ができるまで仮のものを使う。
+	// slug、名前、タスク化、作業は、Claude との連携ができるまで仮のものを使う。
+	titles := title.Dummy{}
 	reqStore := docs.NewStore(cfg.RequestsDir, slug.Dummy{})
 	taskStore := docs.NewStore(cfg.TasksDir, slug.Dummy{})
 	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
@@ -48,7 +51,7 @@ func main() {
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
 	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decodeInput(w, r)
+		in, ok := decodeInput(w, r, titles)
 		if !ok {
 			return
 		}
@@ -67,7 +70,7 @@ func main() {
 		writeJSON(w, http.StatusCreated, created)
 	})
 	mux.HandleFunc("PUT /api/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decodeInput(w, r)
+		in, ok := decodeInput(w, r, titles)
 		if !ok {
 			return
 		}
@@ -174,12 +177,23 @@ type input struct {
 	Body  string `json:"body"`
 }
 
-// decodeInput は要望の JSON を読む。読めなければ 400 を返して false を返す。
-func decodeInput(w http.ResponseWriter, r *http.Request) (input, bool) {
+// decodeInput は要望の JSON を読む。名前が空なら、titles で本文から名前を作る。
+// 読めなければ 400 を、名前を作れなければ 500 を返して false を返す。
+// 名前も本文も空のときは名前を空のまま返し、Store に ErrEmptyTitle で断らせる。
+func decodeInput(w http.ResponseWriter, r *http.Request, titles title.Generator) (input, bool) {
 	var in input
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return input{}, false
+	}
+	if strings.TrimSpace(in.Title) == "" && strings.TrimSpace(in.Body) != "" {
+		t, err := titles.Generate(r.Context(), in.Body)
+		if err != nil && !errors.Is(err, title.ErrEmpty) {
+			log.Printf("generate title: %v", err)
+			http.Error(w, "名前を作れませんでした", http.StatusInternalServerError)
+			return input{}, false
+		}
+		in.Title = t
 	}
 	return in, true
 }
@@ -188,7 +202,7 @@ func decodeInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 func writeStoreError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, docs.ErrEmptyTitle):
-		http.Error(w, "名前が空です", http.StatusBadRequest)
+		http.Error(w, "名前か内容を入力してください", http.StatusBadRequest)
 	case errors.Is(err, docs.ErrNotFound):
 		http.Error(w, "見つかりません", http.StatusNotFound)
 	case errors.Is(err, docs.ErrInvalidAnswer):
