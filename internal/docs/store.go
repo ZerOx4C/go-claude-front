@@ -28,6 +28,8 @@ const (
 	StatusTasked = "tasked"
 	// StatusWorking はタスクの作業中。
 	StatusWorking = "working"
+	// StatusAsking は質問中。タスク化や作業の途中で質問を記録し、利用者の回答を待っている。
+	StatusAsking = "asking"
 	// StatusDone は完了。タスクは作業を終えた状態、要望はすべてのタスクが完了した状態。
 	StatusDone = "done"
 )
@@ -39,6 +41,8 @@ var (
 	ErrNotFound = errors.New("not found")
 	// ErrNotOpen は未着手(open)でない文書を編集・削除しようとしたときのエラー。
 	ErrNotOpen = errors.New("not open")
+	// ErrNotAsking は質問中(asking)でない文書に回答しようとしたときのエラー。
+	ErrNotAsking = errors.New("not asking")
 	// ErrStatusChanged は SetStatus で、文書のステータスが想定と違っていたときのエラー。
 	ErrStatusChanged = errors.New("status changed")
 )
@@ -61,6 +65,8 @@ type Item struct {
 type Detail struct {
 	Item
 	Body string `json:"body"`
+	// Questions は文書に記録した質問。回答済みのものも含む。
+	Questions []Question `json:"questions"`
 }
 
 // Store は dir 直下の *.md を文書として扱う。
@@ -140,7 +146,10 @@ func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (It
 	for _, f := range extra {
 		front = append(front, f.Key+": "+f.Value)
 	}
-	content := document{front: front, body: body}.String()
+	content, err := document{front: front, body: body}.String()
+	if err != nil {
+		return Item{}, err
+	}
 	r.Request = document{front: front}.get("request")
 
 	base := t.Format("20060102-150405") + "-" + sl
@@ -186,7 +195,7 @@ func (s *Store) Update(id, title, body string) (Detail, error) {
 	}
 	raw.set("title", title)
 	raw.body = body
-	if err := writeFileReplace(s.path(id), raw.String()); err != nil {
+	if err := s.write(id, raw); err != nil {
 		return Detail{}, err
 	}
 	d.Title, d.Body = title, body
@@ -216,7 +225,66 @@ func (s *Store) SetStatus(id, from, to string) error {
 		return ErrStatusChanged
 	}
 	raw.set("status", to)
-	return writeFileReplace(s.path(id), raw.String())
+	return s.write(id, raw)
+}
+
+// AskQuestions は文書のステータスが from のときだけ、質問 qs を記録して asking にする。
+// それまでの質問は残し、後ろに足す。from と違えば ErrStatusChanged を返す。
+func (s *Store) AskQuestions(id, from string, qs []Question) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, raw, err := s.readRaw(id)
+	if err != nil {
+		return err
+	}
+	if d.Status != from {
+		return ErrStatusChanged
+	}
+	raw.questions = append(raw.questions, qs...)
+	raw.set("status", StatusAsking)
+	return s.write(id, raw)
+}
+
+// Answer は質問中の文書の質問に回答を記録し、すべての質問が回答済みになったかを返す。
+// answers のキーは質問の番号(0から)。回答済みの質問には答え直せない。
+// 1件でも正しくない回答があれば、何も記録せずにエラーを返す。
+// すべて回答済みになってもステータスは asking のまま。再開は呼び出し側が SetStatus で行う。
+func (s *Store) Answer(id string, answers map[int]Answer) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, raw, err := s.readRaw(id)
+	if err != nil {
+		return false, err
+	}
+	if d.Status != StatusAsking {
+		return false, ErrNotAsking
+	}
+	for i, a := range answers {
+		if i < 0 || i >= len(raw.questions) {
+			return false, fmt.Errorf("%w: 質問 %d はありません", ErrInvalidAnswer, i)
+		}
+		q := raw.questions[i]
+		if q.Answer != nil {
+			return false, fmt.Errorf("%w: 質問 %d は回答済みです", ErrInvalidAnswer, i)
+		}
+		a.Text = strings.TrimSpace(strings.ReplaceAll(a.Text, "\r\n", "\n"))
+		if err := q.validate(a); err != nil {
+			return false, err
+		}
+		raw.questions[i].Answer = &a
+	}
+	if err := s.write(id, raw); err != nil {
+		return false, err
+	}
+	return AllAnswered(raw.questions), nil
+}
+
+func (s *Store) write(id string, d document) error {
+	content, err := d.String()
+	if err != nil {
+		return err
+	}
+	return writeFileReplace(s.path(id), content)
 }
 
 func (s *Store) path(id string) string {
@@ -252,14 +320,18 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 	if err != nil {
 		return Detail{}, document{}, err
 	}
-	raw := parseDocument(string(data))
+	raw, err := parseDocument(string(data))
+	if err != nil {
+		return Detail{}, document{}, err
+	}
 	title := raw.get("title")
 	if title == "" {
 		title = id // title の無い文書(手で置いたものなど)はファイル名で出す
 	}
 	return Detail{
-		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"), Request: raw.get("request")},
-		Body: raw.body,
+		Item:      Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"), Request: raw.get("request")},
+		Body:      raw.body,
+		Questions: raw.questions,
 	}, raw, nil
 }
 

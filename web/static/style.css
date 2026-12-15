@@ -1,3 +1,5 @@
+/* display を指定した要素でも hidden 属性で隠れるようにする。 */
+[hidden] { display: none !important; }
 html:has(dialog[open]) { overflow: hidden; }
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; max-width: 48rem; }
 h1 { font-size: 1.4rem; }
@@ -28,6 +30,7 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .status-open { background: #e3edfc; color: #1f4f99; }
 .status-tasking { background: #fdf1d8; color: #7a5300; }
 .status-working { background: #fdf1d8; color: #7a5300; }
+.status-asking { background: #fbe3ef; color: #8a1650; font-weight: bold; }
 .status-tasked { background: #e2f4e4; color: #23662d; }
 .status-done { background: #e6e6e6; color: #555; }
 
@@ -46,3 +49,15 @@ dialog { width: min(40rem, calc(100vw - 2rem)); padding: 0; border: 1px solid #9
 /* 本文は Markdown を描画せず、書かれたまま見せる。 */
 .detail-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 60vh; overflow: auto; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
 .detail-body:empty::before { content: "本文はありません。"; color: #888; }
+
+/* 質問の欄。本文の下に出す。 */
+.questions { display: flex; flex-direction: column; gap: 0.75rem; }
+.questions h3 { font-size: 1rem; margin: 0; }
+.questions fieldset { margin: 0; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; display: flex; flex-direction: column; gap: 0.5rem; }
+.questions legend { padding: 0 0.25rem; font-weight: bold; }
+.questions .options { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; }
+.questions .options label { display: inline-flex; flex-direction: row; align-items: center; gap: 0.3rem; }
+.questions .options input { width: auto; }
+.questions .answer { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.questions .answer-label { color: #555; font-size: 0.85rem; }
+.questions .error { padding: 0; }

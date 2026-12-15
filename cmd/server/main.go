@@ -78,6 +78,9 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, d)
 	})
+	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
+	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, runner.AnswerRequest))
+	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, runner.AnswerTask))
 	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。タスクは作られるとすぐに作業が始まる。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
@@ -140,6 +143,31 @@ func deleteHandler(s *docs.Store) http.HandlerFunc {
 	}
 }
 
+// answerHandler は回答を受け取って answer に渡し、回答を記録したあとの文書を返す。
+// 受け取る JSON は {"answers": {"質問の番号": {"selected": [...], "text": "..."}}}。
+func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Answers map[int]docs.Answer `json:"answers"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		id := r.PathValue("id")
+		if err := answer(id, in.Answers); err != nil {
+			writeStoreError(w, "answer", err)
+			return
+		}
+		d, err := s.Get(id)
+		if err != nil {
+			writeStoreError(w, "get", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, d)
+	}
+}
+
 // input は要望の追加・編集で受け取る JSON。
 type input struct {
 	Title string `json:"title"`
@@ -163,6 +191,10 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 		http.Error(w, "名前が空です", http.StatusBadRequest)
 	case errors.Is(err, docs.ErrNotFound):
 		http.Error(w, "見つかりません", http.StatusNotFound)
+	case errors.Is(err, docs.ErrInvalidAnswer):
+		http.Error(w, err.Error(), http.StatusBadRequest)
+	case errors.Is(err, docs.ErrNotAsking), errors.Is(err, docs.ErrStatusChanged):
+		http.Error(w, "質問中ではありません", http.StatusConflict)
 	case errors.Is(err, docs.ErrNotOpen):
 		http.Error(w, "未着手のものだけを編集・削除できます", http.StatusConflict)
 	default:

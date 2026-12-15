@@ -13,19 +13,38 @@ import (
 
 type failingBreakdowner struct{}
 
-func (failingBreakdowner) Breakdown(context.Context, docs.Detail) ([]Draft, error) {
-	return nil, errors.New("boom")
+func (failingBreakdowner) Breakdown(context.Context, docs.Detail) ([]Draft, []docs.Question, error) {
+	return nil, nil, errors.New("boom")
 }
 
 type failingWorker struct{}
 
-func (failingWorker) Work(context.Context, docs.Detail) error { return errors.New("boom") }
+func (failingWorker) Work(context.Context, docs.Detail) ([]docs.Question, error) {
+	return nil, errors.New("boom")
+}
 
 // twoTasks は要望1件をタスク2件に分ける Breakdowner。
 type twoTasks struct{}
 
-func (twoTasks) Breakdown(_ context.Context, req docs.Detail) ([]Draft, error) {
-	return []Draft{{Title: req.Title + "1"}, {Title: req.Title + "2"}}, nil
+func (twoTasks) Breakdown(_ context.Context, req docs.Detail) ([]Draft, []docs.Question, error) {
+	return []Draft{{Title: req.Title + "1"}, {Title: req.Title + "2"}}, nil, nil
+}
+
+// quickBreakdowner は質問せずに、Delay のあとで要望と同じ名前と本文のタスクを1件返す。
+type quickBreakdowner struct{ Delay time.Duration }
+
+func (q quickBreakdowner) Breakdown(ctx context.Context, req docs.Detail) ([]Draft, []docs.Question, error) {
+	if err := sleep(ctx, q.Delay); err != nil {
+		return nil, nil, err
+	}
+	return []Draft{{Title: req.Title, Body: req.Body}}, nil, nil
+}
+
+// quickWorker は質問せずに、Delay のあとで作業を終える。
+type quickWorker struct{ Delay time.Duration }
+
+func (q quickWorker) Work(ctx context.Context, _ docs.Detail) ([]docs.Question, error) {
+	return nil, sleep(ctx, q.Delay)
 }
 
 type env struct {
@@ -70,7 +89,7 @@ func (e env) status(t *testing.T, s *docs.Store, id string) string {
 }
 
 func TestRequestFlowsToDone(t *testing.T) {
-	e := setup(t, DummyBreakdowner{Delay: 50 * time.Millisecond}, DummyWorker{Delay: 50 * time.Millisecond})
+	e := setup(t, quickBreakdowner{Delay: 50 * time.Millisecond}, quickWorker{Delay: 50 * time.Millisecond})
 	req, err := e.reqs.Add(context.Background(), "要望A", "本文A")
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +161,7 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 }
 
 func TestBreakdownFailureRevertsToOpen(t *testing.T) {
-	e := setup(t, failingBreakdowner{}, DummyWorker{})
+	e := setup(t, failingBreakdowner{}, quickWorker{})
 	req, _ := e.reqs.Add(context.Background(), "要望B", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
@@ -157,7 +176,7 @@ func TestBreakdownFailureRevertsToOpen(t *testing.T) {
 }
 
 func TestResume(t *testing.T) {
-	e := setup(t, DummyBreakdowner{}, DummyWorker{})
+	e := setup(t, quickBreakdowner{}, quickWorker{})
 	ctx := context.Background()
 	// タスクは作ったが tasked にする前に止まった要望。
 	reqC, _ := e.reqs.Add(ctx, "要望C", "")
@@ -182,5 +201,94 @@ func TestResume(t *testing.T) {
 	}
 	if list, _ := e.tasks.List(); len(list) != 2 {
 		t.Fatalf("tasks = %+v", list)
+	}
+}
+
+// answerAll はすべての質問に、最初の選択肢を選んで答える回答を返す。
+func answerAll(qs []docs.Question) map[int]docs.Answer {
+	m := map[int]docs.Answer{}
+	for i, q := range qs {
+		m[i] = docs.Answer{Selected: q.Options[:1]}
+	}
+	return m
+}
+
+func TestDummyAsksThenFinishes(t *testing.T) {
+	e := setup(t, DummyBreakdowner{}, DummyWorker{})
+	req, _ := e.reqs.Add(context.Background(), "要望E", "")
+	if err := e.r.StartRequest(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+
+	// タスク化の途中で質問中になる。
+	d, _ := e.reqs.Get(req.ID)
+	if d.Status != docs.StatusAsking || len(d.Questions) != 2 {
+		t.Fatalf("request = %+v", d)
+	}
+	if list, _ := e.tasks.List(); len(list) != 0 {
+		t.Fatalf("tasks before answer = %+v", list)
+	}
+	// 一部だけ答えても再開しない。
+	if err := e.r.AnswerRequest(req.ID, map[int]docs.Answer{0: {Text: "自由記述だけ"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusAsking {
+		t.Fatalf("status after partial answer = %q", s)
+	}
+	if err := e.r.AnswerRequest(req.ID, map[int]docs.Answer{1: {Selected: []string{"速さ", "互換性"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasking {
+		t.Fatalf("status after all answered = %q", s)
+	}
+	e.wait(t, 2) // タスク化の再開と、タスクの作業(質問まで)
+
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasked {
+		t.Fatalf("request status = %q", s)
+	}
+	list, _ := e.tasks.List()
+	if len(list) != 1 {
+		t.Fatalf("tasks = %+v", list)
+	}
+	task, _ := e.tasks.Get(list[0].ID)
+	if task.Status != docs.StatusAsking || len(task.Questions) != 2 {
+		t.Fatalf("task = %+v", task)
+	}
+	if err := e.r.AnswerTask(task.ID, answerAll(task.Questions)); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if s := e.status(t, e.tasks, task.ID); s != docs.StatusDone {
+		t.Fatalf("task status = %q", s)
+	}
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusDone {
+		t.Fatalf("request status = %q", s)
+	}
+}
+
+func TestResumeAnsweredAsking(t *testing.T) {
+	e := setup(t, DummyBreakdowner{}, quickWorker{})
+	ctx := context.Background()
+	// すべて回答済みなのに asking のまま止まった要望と、回答待ちの要望。
+	answered, _ := e.reqs.Add(ctx, "回答済み", "")
+	waiting, _ := e.reqs.Add(ctx, "回答待ち", "")
+	for _, id := range []string{answered.ID, waiting.ID} {
+		e.reqs.SetStatus(id, docs.StatusOpen, docs.StatusTasking)
+		e.reqs.AskQuestions(id, docs.StatusTasking, dummyQuestions("x"))
+	}
+	if _, err := e.reqs.Answer(answered.ID, answerAll(dummyQuestions("x"))); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.r.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 2) // 回答済みの要望のタスク化と、そのタスクの作業
+	if s := e.status(t, e.reqs, answered.ID); s != docs.StatusDone {
+		t.Fatalf("answered status = %q", s)
+	}
+	if s := e.status(t, e.reqs, waiting.ID); s != docs.StatusAsking {
+		t.Fatalf("waiting status = %q", s)
 	}
 }

@@ -47,6 +47,14 @@
     <h2 id="detail-title"></h2>
     <p class="detail-meta"><span id="detail-status" class="status"></span> <span id="detail-created"></span> <span id="detail-request"></span></p>
     <div id="detail-body" class="detail-body"></div>
+    <form id="detail-questions" class="questions" hidden>
+      <h3>質問</h3>
+      <div id="detail-question-list"></div>
+      <p id="detail-answer-error" class="error" hidden></p>
+      <div id="detail-answer-actions" class="dialog-actions">
+        <button id="detail-answer" type="submit" class="primary">回答する</button>
+      </div>
+    </form>
     <p id="detail-error" class="error" hidden></p>
     <div class="dialog-actions">
       <button id="detail-delete" type="button" class="danger">削除</button>

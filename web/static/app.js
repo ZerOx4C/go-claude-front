@@ -1,7 +1,7 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", done: "完了" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了" };
 
 // タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
@@ -39,6 +39,11 @@ const detailBody = document.getElementById("detail-body");
 const detailError = document.getElementById("detail-error");
 const detailEdit = document.getElementById("detail-edit");
 const detailDelete = document.getElementById("detail-delete");
+const questionsForm = document.getElementById("detail-questions");
+const questionList = document.getElementById("detail-question-list");
+const answerError = document.getElementById("detail-answer-error");
+const answerActions = document.getElementById("detail-answer-actions");
+const answerButton = document.getElementById("detail-answer");
 let detail = null; // 詳細ダイアログに出している文書
 let detailKind = null; // その種類(KINDS の値)
 
@@ -123,12 +128,117 @@ async function openDetail(kind, id) {
   detailRequest.textContent = detail.request ? "元の要望: " + (req ? req.title : detail.request) : "";
   detailBody.textContent = detail.body;
   detailError.hidden = true;
+  renderQuestions();
   // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
   const open = detail.status === "open";
   detailEdit.hidden = !(open && kind.editable);
   detailDelete.hidden = !open;
   detailDialog.showModal();
 }
+
+// ---- 質問 ----
+
+// 詳細ダイアログの本文の下に質問を出す。質問中なら、未回答の質問に答える入力欄を出す。
+function renderQuestions() {
+  const questions = detail.questions || [];
+  questionsForm.hidden = questions.length === 0;
+  answerError.hidden = true;
+  const asking = detail.status === "asking";
+  questionList.replaceChildren(...questions.map((q, i) => renderQuestion(q, i, asking)));
+  answerActions.hidden = !(asking && questions.some((q) => !q.answer));
+}
+
+function renderQuestion(q, index, asking) {
+  const fs = document.createElement("fieldset");
+  fs.dataset.index = index;
+  const legend = document.createElement("legend");
+  legend.textContent = q.question;
+  fs.append(legend);
+
+  if (q.answer) {
+    // 回答済みの質問は、選んだ選択肢と自由記述を読むだけ。
+    const parts = [];
+    if (q.answer.selected?.length) parts.push(["選択", q.answer.selected.join("、")]);
+    if (q.answer.text) parts.push(["自由記述", q.answer.text]);
+    for (const [label, value] of parts) {
+      const p = document.createElement("p");
+      p.className = "answer";
+      const l = document.createElement("span");
+      l.className = "answer-label";
+      l.textContent = label + ": ";
+      p.append(l, value);
+      fs.append(p);
+    }
+    return fs;
+  }
+  if (!asking) {
+    const p = document.createElement("p");
+    p.className = "answer";
+    p.textContent = "未回答";
+    fs.append(p);
+    return fs;
+  }
+
+  // 未回答の質問は、選択肢(1つならラジオボタン、複数ならチェックボックス)と自由記述で答える。
+  if (q.options?.length) {
+    const options = document.createElement("div");
+    options.className = "options";
+    for (const opt of q.options) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      input.type = q.multiple ? "checkbox" : "radio";
+      input.name = "q" + index;
+      input.value = opt;
+      label.append(input, opt);
+      options.append(label);
+    }
+    fs.append(options);
+  }
+  const textLabel = document.createElement("label");
+  textLabel.textContent = "自由記述";
+  const textarea = document.createElement("textarea");
+  textarea.rows = 3;
+  textarea.className = "answer-text";
+  textLabel.append(textarea);
+  fs.append(textLabel);
+  return fs;
+}
+
+// 未回答の質問への回答を集める。選択も自由記述も無い質問があれば null を返す。
+function collectAnswers() {
+  const answers = {};
+  for (const fs of questionList.querySelectorAll("fieldset")) {
+    const text = fs.querySelector(".answer-text");
+    if (!text) continue; // 回答済み
+    const selected = [...fs.querySelectorAll("input:checked")].map((el) => el.value);
+    if (selected.length === 0 && text.value.trim() === "") return null;
+    answers[fs.dataset.index] = { selected, text: text.value };
+  }
+  return answers;
+}
+
+questionsForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const answers = collectAnswers();
+  if (!answers) {
+    showError(answerError, "すべての質問に、選択肢か自由記述で答えてください。");
+    return;
+  }
+  answerButton.disabled = true;
+  try {
+    await api(docURL(detailKind, detail.id) + "/answers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ answers }),
+    });
+    detailDialog.close();
+    await loadAll();
+  } catch (err) {
+    showError(answerError, "回答できませんでした: " + err.message);
+  } finally {
+    answerButton.disabled = false;
+  }
+});
 
 document.getElementById("detail-close").addEventListener("click", () => detailDialog.close());
 

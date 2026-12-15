@@ -3,6 +3,9 @@
 // 要望のステータスは open → tasking → tasked → done、
 // タスクのステータスは open → working → done と移る。
 // 要望はタスクがすべて done になったら done にする。
+//
+// タスク化や作業の途中で利用者の判断が要るときは、質問を文書に記録して asking にする。
+// すべての質問に回答されたら tasking・working に戻し、回答の入った文書で処理をやり直す。
 package pipeline
 
 import (
@@ -22,40 +25,59 @@ type Draft struct {
 }
 
 // Breakdowner は要望をタスクの案に分ける。
+// 利用者に尋ねたいことがあれば、案の代わりに質問を返す。request.Questions にはそれまでの質問と回答が入っている。
 // 将来は Claude に問い合わせる実装に差し替える。
 type Breakdowner interface {
-	Breakdown(ctx context.Context, request docs.Detail) ([]Draft, error)
+	Breakdown(ctx context.Context, request docs.Detail) ([]Draft, []docs.Question, error)
 }
 
 // Worker はタスクの作業をする。
+// 利用者に尋ねたいことがあれば、作業を終える代わりに質問を返す。task.Questions にはそれまでの質問と回答が入っている。
 // 将来は Claude に作業させる実装に差し替える。
 type Worker interface {
-	Work(ctx context.Context, task docs.Detail) error
+	Work(ctx context.Context, task docs.Detail) ([]docs.Question, error)
 }
 
-// DummyBreakdowner は Delay だけ待ってから、要望と同じ名前と本文のタスクを1件返す仮の Breakdowner。
-// Claude との連携ができるまで使う。
+// DummyBreakdowner は仮の Breakdowner。Claude との連携ができるまで使う。
+// Delay だけ待ってから、まだ質問していなければ仮の質問を返し、質問済みなら要望と同じ名前と本文のタスクを1件返す。
 type DummyBreakdowner struct {
 	Delay time.Duration
 }
 
-// Breakdown は Delay だけ待ち、要望と同じ名前と本文の案を1件返す。
-func (d DummyBreakdowner) Breakdown(ctx context.Context, request docs.Detail) ([]Draft, error) {
+// Breakdown は Delay だけ待ち、初回は仮の質問を、2回目からは要望と同じ名前と本文の案を1件返す。
+func (d DummyBreakdowner) Breakdown(ctx context.Context, request docs.Detail) ([]Draft, []docs.Question, error) {
 	if err := sleep(ctx, d.Delay); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return []Draft{{Title: request.Title, Body: request.Body}}, nil
+	if len(request.Questions) == 0 {
+		return nil, dummyQuestions("タスクの分け方"), nil
+	}
+	return []Draft{{Title: request.Title, Body: request.Body}}, nil, nil
 }
 
-// DummyWorker は Delay だけ待ってから作業を終えたことにする仮の Worker。
-// Claude との連携ができるまで使う。
+// DummyWorker は仮の Worker。Claude との連携ができるまで使う。
+// Delay だけ待ってから、まだ質問していなければ仮の質問を返し、質問済みなら作業を終えたことにする。
 type DummyWorker struct {
 	Delay time.Duration
 }
 
-// Work は Delay だけ待ち、何もせずに成功を返す。
-func (d DummyWorker) Work(ctx context.Context, _ docs.Detail) error {
-	return sleep(ctx, d.Delay)
+// Work は Delay だけ待ち、初回は仮の質問を返し、2回目からは何もせずに成功を返す。
+func (d DummyWorker) Work(ctx context.Context, task docs.Detail) ([]docs.Question, error) {
+	if err := sleep(ctx, d.Delay); err != nil {
+		return nil, err
+	}
+	if len(task.Questions) == 0 {
+		return dummyQuestions("作業の進め方"), nil
+	}
+	return nil, nil
+}
+
+// dummyQuestions は画面の確かめに使う仮の質問を返す。ラジオボタンとチェックボックスを1件ずつ。
+func dummyQuestions(topic string) []docs.Question {
+	return []docs.Question{
+		{Text: "（仮の質問）" + topic + "はどちらにしますか？", Options: []string{"案A", "案B"}},
+		{Text: "（仮の質問）気をつけることを選んでください。", Multiple: true, Options: []string{"速さ", "読みやすさ", "互換性"}},
+	}
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -103,24 +125,59 @@ func (r *Runner) StartTask(id string) error {
 	return nil
 }
 
+// AnswerRequest は質問中の要望 id に回答を記録する。すべての質問に回答されたら、タスク化を再開する。
+func (r *Runner) AnswerRequest(id string, answers map[int]docs.Answer) error {
+	return r.answer(r.requests, id, answers, docs.StatusTasking, r.runRequest)
+}
+
+// AnswerTask は質問中のタスク id に回答を記録する。すべての質問に回答されたら、作業を再開する。
+func (r *Runner) AnswerTask(id string, answers map[int]docs.Answer) error {
+	return r.answer(r.tasks, id, answers, docs.StatusWorking, r.runTask)
+}
+
+// answer は回答を記録し、すべて回答済みなら asking から resumed に戻して run で処理をやり直す。
+// resumed にするところまでは済ませてから戻る。
+func (r *Runner) answer(s *docs.Store, id string, answers map[int]docs.Answer, resumed string, run func(string)) error {
+	all, err := s.Answer(id, answers)
+	if err != nil || !all {
+		return err
+	}
+	if err := s.SetStatus(id, docs.StatusAsking, resumed); err != nil {
+		return err
+	}
+	r.goRun(id, run)
+	return nil
+}
+
 // Resume は前回の終了で途中で止まった要望(tasking)とタスク(working)の処理を続ける。
+// 質問中(asking)のまま、すべて回答済みになっているもの(回答の記録と再開のあいだで止まったもの)も再開する。
 func (r *Runner) Resume() error {
-	reqs, err := r.requests.List()
+	if err := r.resume(r.requests, docs.StatusTasking, r.runRequest); err != nil {
+		return err
+	}
+	return r.resume(r.tasks, docs.StatusWorking, r.runTask)
+}
+
+func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
+	list, err := s.List()
 	if err != nil {
 		return err
 	}
-	for _, it := range reqs {
-		if it.Status == docs.StatusTasking {
-			r.goRun(it.ID, r.runRequest)
-		}
-	}
-	tasks, err := r.tasks.List()
-	if err != nil {
-		return err
-	}
-	for _, it := range tasks {
-		if it.Status == docs.StatusWorking {
-			r.goRun(it.ID, r.runTask)
+	for _, it := range list {
+		switch it.Status {
+		case running:
+			r.goRun(it.ID, run)
+		case docs.StatusAsking:
+			d, err := s.Get(it.ID)
+			if err != nil {
+				return err
+			}
+			if docs.AllAnswered(d.Questions) {
+				if err := s.SetStatus(it.ID, docs.StatusAsking, running); err != nil {
+					return err
+				}
+				r.goRun(it.ID, run)
+			}
 		}
 	}
 	return nil
@@ -167,7 +224,14 @@ func (r *Runner) goRun(id string, run func(string)) {
 // runRequest は tasking の要望 id をタスクに分け、タスクの作業を始めてから要望を tasked にする。
 // タスク化に失敗したら要望を open に戻し、編集・削除できるようにする。
 func (r *Runner) runRequest(id string) {
-	taskIDs, err := r.breakdown(id)
+	taskIDs, questions, err := r.breakdown(id)
+	if err == nil && len(questions) > 0 {
+		// 質問があれば記録して asking にし、回答を待つ。再開は AnswerRequest から。
+		err = r.requests.AskQuestions(id, docs.StatusTasking, questions)
+		if err == nil {
+			return
+		}
+	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
 			return // 終了のための中断。tasking のまま残し、次の起動で続ける
@@ -194,11 +258,12 @@ func (r *Runner) runRequest(id string) {
 }
 
 // breakdown は要望 id をタスクに分けて保存し、作業を始めるタスクの ID を返す。
-func (r *Runner) breakdown(id string) ([]string, error) {
+// Breakdowner が質問を返したら、タスクは作らずに質問を返す。
+func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さずに未着手のものを返す。
 	existing, err := r.tasks.List()
 	if err != nil {
-		return nil, fmt.Errorf("list tasks: %w", err)
+		return nil, nil, fmt.Errorf("list tasks: %w", err)
 	}
 	var ids []string
 	found := false
@@ -211,33 +276,44 @@ func (r *Runner) breakdown(id string) ([]string, error) {
 		}
 	}
 	if found {
-		return ids, nil
+		return ids, nil, nil
 	}
 
 	req, err := r.requests.Get(id)
 	if err != nil {
-		return nil, fmt.Errorf("get request: %w", err)
+		return nil, nil, fmt.Errorf("get request: %w", err)
 	}
-	drafts, err := r.b.Breakdown(r.ctx, req)
+	drafts, questions, err := r.b.Breakdown(r.ctx, req)
 	if err != nil {
-		return nil, fmt.Errorf("breakdown: %w", err)
+		return nil, nil, fmt.Errorf("breakdown: %w", err)
+	}
+	if len(questions) > 0 {
+		return nil, questions, nil
 	}
 	for _, d := range drafts {
 		t, err := r.tasks.Add(r.ctx, d.Title, d.Body, docs.Field{Key: "request", Value: id})
 		if err != nil {
-			return nil, fmt.Errorf("add task: %w", err)
+			return nil, nil, fmt.Errorf("add task: %w", err)
 		}
 		ids = append(ids, t.ID)
 	}
-	return ids, nil
+	return ids, nil, nil
 }
 
 // runTask は working のタスク id の作業をして done にし、要望の完了を確かめる。
-// 作業に失敗したらタスクを open に戻す。
+// Worker が質問を返したら記録して asking にする。作業に失敗したらタスクを open に戻す。
 func (r *Runner) runTask(id string) {
 	task, err := r.tasks.Get(id)
+	var questions []docs.Question
 	if err == nil {
-		err = r.w.Work(r.ctx, task)
+		questions, err = r.w.Work(r.ctx, task)
+	}
+	if err == nil && len(questions) > 0 {
+		// 再開は AnswerTask から。
+		err = r.tasks.AskQuestions(id, docs.StatusWorking, questions)
+		if err == nil {
+			return
+		}
 	}
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
