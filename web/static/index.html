@@ -4,12 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>go-claude-front</title>
-<style>
-  body { font-family: system-ui, sans-serif; margin: 2rem; line-height: 1.6; }
-</style>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
 </head>
 <body>
 <h1>go-claude-front</h1>
-<p>準備中です。</p>
+
+<section class="panel">
+  <header class="panel-header">
+    <h2>要望</h2>
+    <button id="request-add" type="button" aria-label="要望を追加">＋ 追加</button>
+  </header>
+  <p id="request-error" class="error" hidden></p>
+  <p id="request-empty" class="empty" hidden>要望はまだありません。</p>
+  <ul id="request-list"></ul>
+</section>
+
+<dialog id="request-dialog">
+  <form id="request-form" method="dialog" class="dialog-inner">
+    <h2>要望を追加</h2>
+    <label>名前<input id="request-title" name="title" type="text" required autocomplete="off"></label>
+    <label>内容<textarea id="request-body" name="body" rows="10"></textarea></label>
+    <p id="request-form-error" class="error" hidden></p>
+    <div class="dialog-actions">
+      <button id="request-cancel" type="button">キャンセル</button>
+      <button id="request-submit" type="submit" class="primary">追加</button>
+    </div>
+  </form>
+</dialog>
 </body>
 </html>
