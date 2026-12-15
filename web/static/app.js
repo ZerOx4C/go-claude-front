@@ -73,6 +73,7 @@ async function loadAll() {
   // 開いている詳細の状態が一覧と食い違ったら、詳細も読み直す。
   for (const view of [requestView, taskView]) {
     if (!view.detail || view.page.hidden) continue;
+    view.renderTasks();
     const item = view.kind.items.find((it) => it.id === view.detail.id);
     if (item && item.status !== view.detail.status) view.reload();
   }
@@ -119,7 +120,7 @@ class DetailView {
     const $ = (cls) => root.querySelector("." + cls);
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
-      request: $("detail-request"), body: $("detail-body"), error: $("detail-error"),
+      request: $("detail-request"), tasks: $("detail-tasks"), body: $("detail-body"), error: $("detail-error"),
       edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
@@ -147,6 +148,7 @@ class DetailView {
     for (const e of [el.created, el.request, el.body]) e.textContent = "";
     el.body.hidden = true;
     el.questions.hidden = true;
+    el.tasks.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
     showError(el.error, message);
@@ -179,11 +181,33 @@ class DetailView {
     }
     el.body.textContent = d.body;
     el.error.hidden = true;
+    this.renderTasks();
     this.renderQuestions();
     // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
     const open = d.status === "open";
     el.edit.hidden = !(open && this.kind.editable);
     el.del.hidden = !open;
+  }
+
+  // 要望には、状態の下にその要望から作ったタスクへのリンクを並べる。タスクの一覧から探す。
+  renderTasks() {
+    const tasks = this.kind === KINDS.request && this.detail
+      ? KINDS.task.items.filter((t) => t.request === this.detail.id)
+      : [];
+    this.el.tasks.hidden = tasks.length === 0;
+    this.el.tasks.replaceChildren(...tasks.map((t) => {
+      const li = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = pageHash(KINDS.task, t.id);
+      const icon = document.createElement("i");
+      icon.className = "ti " + KINDS.task.icon;
+      icon.setAttribute("aria-hidden", "true");
+      const status = document.createElement("span");
+      applyStatus(status, t.status);
+      link.append(icon, t.title, status);
+      li.append(link);
+      return li;
+    }));
   }
 
   // 本文の下に質問を出す。質問中なら、未回答の質問に答える入力欄を出す。

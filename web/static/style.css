@@ -1,5 +1,8 @@
 /* display を指定した要素でも hidden 属性で隠れるようにする。 */
 [hidden] { display: none !important; }
+/* ボタンや見出しなどの UI の文字は選択させない。文書の内容と入力欄だけ選択できる。 */
+body { user-select: none; }
+input, textarea, .detail-body { user-select: text; }
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; max-width: 48rem; }
 h1 { font-size: 1.4rem; }
 h2 { font-size: 1.1rem; margin: 0; }
@@ -52,6 +55,10 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .detail-meta { margin: 0; color: #555; font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
 /* 本文は Markdown を描画せず、書かれたまま見せる。 */
 .detail-body { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
+/* 要望から作ったタスクへのリンク。 */
+.detail-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.25rem; }
+.detail-tasks a { display: inline-flex; align-items: center; gap: 0.4rem; }
+.detail-tasks .status { font-size: 0.8rem; }
 .detail-body:empty::before { content: "本文はありません。"; color: #888; }
 
 /* 質問の欄。本文の下に出す。 */
