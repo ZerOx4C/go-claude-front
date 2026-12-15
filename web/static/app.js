@@ -179,49 +179,64 @@ function renderQuestion(q, index, asking) {
     return fs;
   }
 
-  // 未回答の質問は、選択肢(1つならラジオボタン、複数ならチェックボックス)と自由記述で答える。
-  if (q.options?.length) {
-    const options = document.createElement("div");
-    options.className = "options";
-    for (const opt of q.options) {
-      const label = document.createElement("label");
-      const input = document.createElement("input");
-      input.type = q.multiple ? "checkbox" : "radio";
-      input.name = "q" + index;
-      input.value = opt;
-      label.append(input, opt);
-      options.append(label);
-    }
-    fs.append(options);
-  }
-  const textLabel = document.createElement("label");
-  textLabel.textContent = "自由記述";
+  // 未回答の質問は、選択肢を縦に並べて答える。1つだけ選ぶならラジオボタン、複数ならチェックボックス。
+  // 自由記述も選択肢の一つで、選んだときだけ記述が回答になる。
+  const type = q.multiple ? "checkbox" : "radio";
+  const options = document.createElement("div");
+  options.className = "options";
+  const makeChoice = (value, text) => {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = type;
+    input.name = "q" + index;
+    input.value = value;
+    label.append(input, text);
+    options.append(label);
+    return input;
+  };
+  for (const opt of q.options || []) makeChoice(opt, opt);
+  const free = makeChoice("", "自由記述");
+  free.className = "answer-free";
   const textarea = document.createElement("textarea");
   textarea.rows = 3;
   textarea.className = "answer-text";
-  textLabel.append(textarea);
-  fs.append(textLabel);
+  textarea.setAttribute("aria-label", "自由記述");
+  // 記述を書き始めたら、自由記述を選んだことにする。
+  textarea.addEventListener("input", () => {
+    if (textarea.value.trim() !== "") free.checked = true;
+  });
+  options.append(textarea);
+  if (!q.options?.length) free.checked = true;
+  fs.append(options);
   return fs;
 }
 
-// 未回答の質問への回答を集める。選択も自由記述も無い質問があれば null を返す。
+// 未回答の質問への回答を集める。答えていない質問があればエラーの文を返す。
 function collectAnswers() {
   const answers = {};
   for (const fs of questionList.querySelectorAll("fieldset")) {
-    const text = fs.querySelector(".answer-text");
-    if (!text) continue; // 回答済み
-    const selected = [...fs.querySelectorAll("input:checked")].map((el) => el.value);
-    if (selected.length === 0 && text.value.trim() === "") return null;
-    answers[fs.dataset.index] = { selected, text: text.value };
+    const free = fs.querySelector(".answer-free");
+    if (!free) continue; // 回答済み
+    const text = fs.querySelector(".answer-text").value;
+    const selected = [...fs.querySelectorAll("input:checked")]
+      .filter((el) => el !== free)
+      .map((el) => el.value);
+    if (free.checked && text.trim() === "") {
+      return { error: "自由記述を選んだ質問には、記述を書いてください。" };
+    }
+    if (selected.length === 0 && !free.checked) {
+      return { error: "すべての質問に答えてください。" };
+    }
+    answers[fs.dataset.index] = { selected, text: free.checked ? text : "" };
   }
-  return answers;
+  return { answers };
 }
 
 questionsForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const answers = collectAnswers();
-  if (!answers) {
-    showError(answerError, "すべての質問に、選択肢か自由記述で答えてください。");
+  const { answers, error } = collectAnswers();
+  if (error) {
+    showError(answerError, error);
     return;
   }
   answerButton.disabled = true;

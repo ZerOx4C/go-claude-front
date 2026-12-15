@@ -47,8 +47,9 @@ func TestAskAndAnswer(t *testing.T) {
 	bad := []map[int]Answer{
 		{0: {}},                             // 選択も自由記述も無い
 		{0: {Selected: []string{"A", "B"}}}, // ラジオボタンで2つ
-		{1: {Selected: []string{"w"}}},      // 選択肢にない
-		{2: {Text: "x"}},                    // 質問が無い
+		{0: {Selected: []string{"A"}, Text: "x"}}, // ラジオボタンで選択肢と自由記述
+		{1: {Selected: []string{"w"}}},            // 選択肢にない
+		{2: {Text: "x"}},                          // 質問が無い
 	}
 	for _, a := range bad {
 		if _, err := s.Answer(it.ID, a); !errors.Is(err, ErrInvalidAnswer) {
@@ -56,14 +57,14 @@ func TestAskAndAnswer(t *testing.T) {
 		}
 	}
 
-	all, err := s.Answer(it.ID, map[int]Answer{0: {Selected: []string{"B"}, Text: " 補足\r\nです "}})
+	all, err := s.Answer(it.ID, map[int]Answer{0: {Text: " 補足\r\nです "}})
 	if err != nil || all {
 		t.Fatalf("Answer first = %v, %v", all, err)
 	}
 	if _, err := s.Answer(it.ID, map[int]Answer{0: {Text: "やり直し"}}); !errors.Is(err, ErrInvalidAnswer) {
 		t.Fatalf("answer again err = %v", err)
 	}
-	all, err = s.Answer(it.ID, map[int]Answer{1: {Selected: []string{"x", "z"}}})
+	all, err = s.Answer(it.ID, map[int]Answer{1: {Selected: []string{"x", "z"}, Text: "ほか"}})
 	if err != nil || !all {
 		t.Fatalf("Answer second = %v, %v", all, err)
 	}

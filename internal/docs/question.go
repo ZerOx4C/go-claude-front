@@ -21,7 +21,7 @@ type Question struct {
 	Answer *Answer `yaml:"answer,omitempty" json:"answer"`
 }
 
-// Answer は質問1件への回答。選んだ選択肢と自由記述のどちらか、または両方を持つ。
+// Answer は質問1件への回答。自由記述も選択肢の一つとして扱う。Text が空でなければ自由記述を選んだことになる。
 type Answer struct {
 	Selected []string `yaml:"selected,omitempty" json:"selected"`
 	Text     string   `yaml:"text,omitempty" json:"text"`
@@ -40,13 +40,18 @@ func AllAnswered(qs []Question) bool {
 	return true
 }
 
-// validate は a が q への回答として正しいかを確かめる。選択肢か自由記述のどちらかは要る。
+// validate は a が q への回答として正しいかを確かめる。自由記述も選択肢の一つとして数え、
+// 1つ以上選ぶ必要がある。Multiple でなければ、自由記述を含めて1つだけ選べる。
 func (q Question) validate(a Answer) error {
-	if len(a.Selected) == 0 && strings.TrimSpace(a.Text) == "" {
+	n := len(a.Selected)
+	if strings.TrimSpace(a.Text) != "" {
+		n++
+	}
+	if n == 0 {
 		return fmt.Errorf("%w: 選択肢か自由記述のどちらかが必要です", ErrInvalidAnswer)
 	}
-	if !q.Multiple && len(a.Selected) > 1 {
-		return fmt.Errorf("%w: 選択肢は1つだけ選べます", ErrInvalidAnswer)
+	if !q.Multiple && n > 1 {
+		return fmt.Errorf("%w: 自由記述を含めて1つだけ選べます", ErrInvalidAnswer)
 	}
 	for _, s := range a.Selected {
 		if !slices.Contains(q.Options, s) {
