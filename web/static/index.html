@@ -46,15 +46,15 @@
   </form>
 </main>
 
+<main id="page-request" class="page" hidden>
+  <div id="request-detail" class="page-inner"></div>
+</main>
+
 <main id="page-task" class="page" hidden>
   <div id="task-detail" class="page-inner"></div>
 </main>
 
-<dialog id="request-dialog">
-  <div id="request-detail" class="page-inner"></div>
-</dialog>
-
-<!-- 要望の詳細ダイアログとタスクのページで共用する詳細の表示。 -->
+<!-- 要望とタスクのページで共用する詳細の表示。 -->
 <template id="detail-template">
   <h2 class="detail-title"></h2>
   <p class="detail-meta"><span class="detail-status status"></span> <span class="detail-created"></span> <span class="detail-request"></span></p>
@@ -72,7 +72,7 @@
     <button class="detail-delete danger" type="button">削除</button>
     <span class="spacer"></span>
     <button class="detail-edit" type="button">編集</button>
-    <button class="detail-close" type="button">閉じる</button>
+    <a class="detail-close button" href="#/">一覧へ戻る</a>
   </div>
 </template>
 </body>

@@ -44,6 +44,11 @@ function go(hash) {
   location.hash = hash;
 }
 
+// 文書の詳細ページの URL の # 以降。
+function pageHash(kind, id) {
+  return "#/" + kind.key + "s/" + encodeURIComponent(id);
+}
+
 // ---- 一覧 ----
 
 let pollTimer = null;
@@ -59,7 +64,7 @@ async function loadAll() {
   }
   // 開いている詳細の状態が一覧と食い違ったら、詳細も読み直す。
   for (const view of [requestView, taskView]) {
-    if (!view.detail || !view.visible()) continue;
+    if (!view.detail || view.page.hidden) continue;
     const item = view.kind.items.find((it) => it.id === view.detail.id);
     if (item && item.status !== view.detail.status) view.reload();
   }
@@ -86,11 +91,7 @@ function renderList(kind) {
     const status = document.createElement("span");
     applyStatus(status, it.status);
     button.append(title, status);
-    // 要望はダイアログで、タスクはページで開く。
-    button.addEventListener("click", () => {
-      if (kind === KINDS.task) go("#/tasks/" + encodeURIComponent(it.id));
-      else requestView.open(it.id);
-    });
+    button.addEventListener("click", () => go(pageHash(kind, it.id)));
     li.append(button);
     return li;
   }));
@@ -99,15 +100,13 @@ function renderList(kind) {
 
 // ---- 詳細 ----
 
-// 詳細の表示。要望のダイアログとタスクのページで共用する。
-// close は閉じるとき、deleted は削除したあと、answered は回答したあとに呼ぶ。
+// 詳細のページ。要望とタスクで共用する。
 class DetailView {
-  constructor(kind, root, { visible, close, deleted, answered }) {
+  constructor(kind, page) {
     this.kind = kind;
     this.detail = null;
-    this.visible = visible;
-    this.onDeleted = deleted;
-    this.onAnswered = answered;
+    this.page = page;
+    const root = page.querySelector(".page-inner");
     root.append(document.getElementById("detail-template").content.cloneNode(true));
     const $ = (cls) => root.querySelector("." + cls);
     this.el = {
@@ -117,7 +116,6 @@ class DetailView {
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
-    this.el.close.addEventListener("click", close);
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
     this.el.questions.addEventListener("submit", (e) => {
@@ -163,7 +161,14 @@ class DetailView {
     applyStatus(el.status, d.status);
     el.created.textContent = d.created ? "作成 " + d.created : "";
     const req = d.request && KINDS.request.items.find((r) => r.id === d.request);
-    el.request.textContent = d.request ? "元の要望: " + (req ? req.title : d.request) : "";
+    // タスクには、元の要望のページへのリンクを出す。
+    el.request.replaceChildren();
+    if (d.request) {
+      const link = document.createElement("a");
+      link.href = pageHash(KINDS.request, d.request);
+      link.textContent = req ? req.title : d.request;
+      el.request.append("元の要望: ", link);
+    }
     el.body.textContent = d.body;
     el.error.hidden = true;
     this.renderQuestions();
@@ -196,7 +201,8 @@ class DetailView {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ answers }),
       });
-      this.onAnswered();
+      // 回答したら、そのページで回答済みの表示にする。
+      this.render();
       await loadAll();
     } catch (err) {
       showError(this.el.answerError, "回答できませんでした: " + err.message);
@@ -211,8 +217,7 @@ class DetailView {
     this.el.del.disabled = true;
     try {
       await api(docURL(this.kind, d.id), { method: "DELETE" });
-      this.onDeleted();
-      await loadAll();
+      go("#/");
     } catch (e) {
       showError(this.el.error, "削除できませんでした: " + e.message);
     } finally {
@@ -305,37 +310,8 @@ function collectAnswers(questionList) {
   return { answers };
 }
 
-// 要望の詳細はダイアログで開く。
-const requestDialog = document.getElementById("request-dialog");
-const requestView = new DetailView(KINDS.request, document.getElementById("request-detail"), {
-  visible: () => requestDialog.open,
-  close: () => requestDialog.close(),
-  deleted: () => requestDialog.close(),
-  answered: () => requestDialog.close(),
-});
-requestView.open = async function (id) {
-  try {
-    await this.load(id);
-  } catch (e) {
-    showError(KINDS.request.error, "要望を開けませんでした: " + e.message);
-    return;
-  }
-  requestDialog.showModal();
-};
-// ダイアログの外側(背景)のクリックで閉じる。
-requestDialog.addEventListener("click", (e) => {
-  if (e.target === requestDialog) requestDialog.close();
-});
-
-// タスクの詳細はページで開く。回答したら、そのページで回答済みの表示にする。
-const taskPage = document.getElementById("page-task");
-const taskView = new DetailView(KINDS.task, document.getElementById("task-detail"), {
-  visible: () => !taskPage.hidden,
-  close: () => go("#/"),
-  deleted: () => go("#/"),
-  answered: () => taskView.render(),
-});
-taskView.el.close.textContent = "一覧へ戻る";
+const requestView = new DetailView(KINDS.request, document.getElementById("page-request"));
+const taskView = new DetailView(KINDS.task, document.getElementById("page-task"));
 
 // ---- 要望の追加・編集のページ ----
 
@@ -346,9 +322,8 @@ const titleInput = document.getElementById("request-title");
 const bodyInput = document.getElementById("request-body");
 const formError = document.getElementById("request-form-error");
 const submitButton = document.getElementById("request-submit");
+const cancelLink = document.getElementById("request-cancel");
 let editingId = null;
-// 一覧のページを出したあとに一度だけ呼ぶ処理。
-let afterList = null;
 
 // id を渡すとその要望の編集、省くと新規追加として表示する。
 async function showForm(id) {
@@ -358,6 +333,8 @@ async function showForm(id) {
   formHeading.textContent = id ? "要望を編集" : "要望を追加";
   submitButton.textContent = id ? "保存" : "追加";
   submitButton.disabled = false;
+  // キャンセルしたら、編集なら要望のページに、追加なら一覧に戻る。
+  cancelLink.href = id ? pageHash(KINDS.request, id) : "#/";
   if (id) {
     try {
       const request = await api(docURL(KINDS.request, id));
@@ -390,9 +367,8 @@ form.addEventListener("submit", async (e) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: titleInput.value, body: bodyInput.value }),
     });
-    // 編集したら、一覧に戻ったあとで保存した内容を詳細ダイアログで見せる。
-    if (id) afterList = () => requestView.open(saved.id);
-    go("#/");
+    // 編集したら、保存した内容を要望のページで見せる。追加したら一覧に戻る。
+    go(id ? pageHash(KINDS.request, saved.id) : "#/");
   } catch (err) {
     showError(formError, (id ? "保存" : "追加") + "できませんでした: " + err.message);
     submitButton.disabled = false;
@@ -405,22 +381,20 @@ form.addEventListener("submit", async (e) => {
 const ROUTES = [
   [/^#\/requests\/new$/, "page-request-form", () => showForm()],
   [/^#\/requests\/([^/]+)\/edit$/, "page-request-form", (id) => showForm(id)],
-  [/^#\/tasks\/([^/]+)$/, "page-task", async (id) => {
-    try {
-      await taskView.load(id);
-    } catch (e) {
-      taskView.showLoadError(e.message);
-    }
-  }],
-  [/^(#\/?)?$/, "page-list", () => {
-    const next = afterList;
-    afterList = null;
-    next?.();
-  }],
+  [/^#\/requests\/([^/]+)$/, "page-request", (id) => showDetail(requestView, id)],
+  [/^#\/tasks\/([^/]+)$/, "page-task", (id) => showDetail(taskView, id)],
+  [/^(#\/?)?$/, "page-list", () => {}],
 ];
 
+async function showDetail(view, id) {
+  try {
+    await view.load(id);
+  } catch (e) {
+    view.showLoadError(e.message);
+  }
+}
+
 async function route() {
-  if (requestDialog.open) requestDialog.close();
   for (const [pattern, page, show] of ROUTES) {
     const m = location.hash.match(pattern);
     if (!m) continue;

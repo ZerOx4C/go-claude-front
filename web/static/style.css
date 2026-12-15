@@ -1,6 +1,5 @@
 /* display を指定した要素でも hidden 属性で隠れるようにする。 */
 [hidden] { display: none !important; }
-html:has(dialog[open]) { overflow: hidden; }
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; max-width: 48rem; }
 h1 { font-size: 1.4rem; }
 h2 { font-size: 1.1rem; margin: 0; }
@@ -42,21 +41,17 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .empty, .error { margin: 0; padding: 0.75rem; }
 .error { color: #b00020; }
 
-/* 追加・編集とタスクの詳細のページ、要望の詳細ダイアログの中身。 */
+/* 一覧以外のページの中身。 */
 .page-inner { display: flex; flex-direction: column; gap: 0.75rem; }
 .page-inner label { display: flex; flex-direction: column; gap: 0.25rem; }
 .page-inner .error { padding: 0; }
 .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 .actions .spacer { flex: 1; }
 
-/* 余白は中身に持たせる。dialog 自身に付けると、余白のクリックが外側のクリックになる。 */
-dialog { width: min(40rem, calc(100vw - 2rem)); padding: 0; border: 1px solid #999; border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
-dialog .page-inner { padding: 1rem; }
 
 .detail-meta { margin: 0; color: #555; font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
 /* 本文は Markdown を描画せず、書かれたまま見せる。 */
 .detail-body { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
-dialog .detail-body { max-height: 60vh; }
 .detail-body:empty::before { content: "本文はありません。"; color: #888; }
 
 /* 質問の欄。本文の下に出す。 */
