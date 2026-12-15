@@ -162,7 +162,7 @@ class DetailView {
     const $ = (cls) => root.querySelector("." + cls);
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
-      links: $("detail-links"), linksLabel: $("detail-links-label"), linksList: $("detail-links-list"), body: $("detail-body"), error: $("detail-error"),
+      links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
       edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
@@ -222,29 +222,35 @@ class DetailView {
     el.del.hidden = !open;
   }
 
-  // 状態の下に、要望ならその要望から作ったタスクへの、タスクなら元の要望へのリンクを並べる。
+  // 状態の下に、関係する文書へのリンクを見出しごとに並べる。
+  // 要望はその要望から作ったタスク、タスクは元の要望と依存先のタスク。
   // リンクの名前は一覧から探す。一覧に無ければ ID を出す。
   renderLinks() {
     const d = this.detail;
-    let label = "";
-    let links = [];
+    const titleOf = (kind, id) => kind.items.find((it) => it.id === id)?.title ?? id;
+    const rows = [];
     if (d && this.kind === KINDS.request) {
-      label = "対応するタスク:";
-      links = KINDS.task.items.filter((t) => t.request === d.id).map((t) => [KINDS.task, t.id, t.title]);
-    } else if (d?.request) {
-      label = "元の要望:";
-      const req = KINDS.request.items.find((r) => r.id === d.request);
-      links = [[KINDS.request, d.request, req ? req.title : d.request]];
+      rows.push(["対応するタスク:", KINDS.task.items.filter((t) => t.request === d.id).map((t) => [KINDS.task, t.id, t.title])]);
+    } else if (d) {
+      if (d.request) rows.push(["元の要望:", [[KINDS.request, d.request, titleOf(KINDS.request, d.request)]]]);
+      rows.push(["依存先:", (d.depends || []).map((id) => [KINDS.task, id, titleOf(KINDS.task, id)])]);
     }
-    this.el.links.hidden = links.length === 0;
-    this.el.linksLabel.textContent = label;
-    this.el.linksList.replaceChildren(...links.map(([kind, id, title]) => {
-      const li = document.createElement("li");
-      const a = document.createElement("a");
-      a.href = pageHash(kind, id);
-      a.textContent = title;
-      li.append(a);
-      return li;
+    const shown = rows.filter(([, links]) => links.length > 0);
+    this.el.links.hidden = shown.length === 0;
+    this.el.links.replaceChildren(...shown.flatMap(([label, links]) => {
+      const l = document.createElement("span");
+      l.textContent = label;
+      const ul = document.createElement("ul");
+      ul.className = "detail-links-list";
+      ul.append(...links.map(([kind, id, title]) => {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.href = pageHash(kind, id);
+        a.textContent = title;
+        li.append(a);
+        return li;
+      }));
+      return [l, ul];
     }));
   }
 
