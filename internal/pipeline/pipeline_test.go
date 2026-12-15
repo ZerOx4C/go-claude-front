@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -47,6 +48,13 @@ func (q quickWorker) Work(ctx context.Context, _ docs.Detail) ([]docs.Question, 
 	return nil, sleep(ctx, q.Delay)
 }
 
+// noDepends はどのタスクにも依存先を付けない Planner。
+type noDepends struct{}
+
+func (noDepends) Plan(context.Context, []docs.Item, []string) (map[string][]string, error) {
+	return nil, nil
+}
+
 type env struct {
 	r     *Runner
 	reqs  *docs.Store
@@ -54,7 +62,16 @@ type env struct {
 	done  chan string
 }
 
+// setup は再生モードで、依存先を付けない Runner を用意する。
 func setup(t *testing.T, b Breakdowner, w Worker) env {
+	t.Helper()
+	e := setupWith(t, b, w, noDepends{})
+	e.r.playing = true
+	return e
+}
+
+// setupWith は一時停止モードで、依存関係を p で決める Runner を用意する。
+func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
 	t.Helper()
 	dir := t.TempDir()
 	e := env{
@@ -62,7 +79,7 @@ func setup(t *testing.T, b Breakdowner, w Worker) env {
 		tasks: docs.NewStore(filepath.Join(dir, "tasks"), slug.Dummy{}),
 		done:  make(chan string, 16),
 	}
-	e.r = NewRunner(context.Background(), e.reqs, e.tasks, b, w)
+	e.r = NewRunner(context.Background(), e.reqs, e.tasks, b, w, p)
 	e.r.done = func(id string) { e.done <- id }
 	return e
 }
@@ -290,5 +307,102 @@ func TestResumeAnsweredAsking(t *testing.T) {
 	}
 	if s := e.status(t, e.reqs, waiting.ID); s != docs.StatusAsking {
 		t.Fatalf("waiting status = %q", s)
+	}
+}
+
+func TestDummyPlanner(t *testing.T) {
+	tasks := []docs.Item{{ID: "3"}, {ID: "1"}, {ID: "4"}, {ID: "2"}}
+	// 選べる範囲の最後を選ばせる。
+	p := DummyPlanner{Pick: func(n int) int { return n - 1 }}
+	plan, err := p.Plan(context.Background(), tasks, []string{"1", "3", "4"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 一番古い 1 には前のタスクが無いので依存させない。3 と 4 は、それより前のタスクから選ぶ。
+	want := map[string][]string{"3": {"2"}, "4": {"3"}}
+	if len(plan) != len(want) || !slices.Equal(plan["3"], want["3"]) || !slices.Equal(plan["4"], want["4"]) {
+		t.Fatalf("plan = %v", plan)
+	}
+}
+
+// chain は増えたタスクを、作られた順に1つ前のタスクに依存させる Planner。
+type chain struct{}
+
+func (chain) Plan(ctx context.Context, tasks []docs.Item, added []string) (map[string][]string, error) {
+	return DummyPlanner{Pick: func(n int) int { return n - 1 }}.Plan(ctx, tasks, added)
+}
+
+func TestPausedThenPlayFollowsDepends(t *testing.T) {
+	e := setupWith(t, twoTasks{}, quickWorker{Delay: 30 * time.Millisecond}, chain{})
+	if e.r.Playing() {
+		t.Fatal("Runner should start paused")
+	}
+	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	if err := e.r.StartRequest(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1) // タスク化
+
+	// 一時停止モードなので、タスクは未着手のまま。2件目は1件目に依存する。
+	list, _ := e.tasks.List()
+	if len(list) != 2 {
+		t.Fatalf("tasks = %+v", list)
+	}
+	first, second := list[1], list[0] // 新しい順
+	if first.Status != docs.StatusOpen || second.Status != docs.StatusOpen {
+		t.Fatalf("paused tasks = %+v", list)
+	}
+	if len(first.Depends) != 0 || !slices.Equal(second.Depends, []string{first.ID}) {
+		t.Fatalf("depends = %v, %v", first.Depends, second.Depends)
+	}
+
+	// 再生すると、依存先の無い1件目だけが始まる。
+	e.r.SetPlaying(true)
+	if s := e.status(t, e.tasks, first.ID); s != docs.StatusWorking {
+		t.Fatalf("first after play = %q", s)
+	}
+	if s := e.status(t, e.tasks, second.ID); s != docs.StatusOpen {
+		t.Fatalf("second after play = %q", s)
+	}
+	// 1件目が終わると2件目が始まり、2件目が終わると要望が完了する。
+	e.wait(t, 2)
+	for _, id := range []string{first.ID, second.ID} {
+		if s := e.status(t, e.tasks, id); s != docs.StatusDone {
+			t.Fatalf("%s = %q", id, s)
+		}
+	}
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusDone {
+		t.Fatalf("request = %q", s)
+	}
+}
+
+func TestPauseStopsStartingNewTasks(t *testing.T) {
+	e := setupWith(t, twoTasks{}, quickWorker{Delay: 50 * time.Millisecond}, chain{})
+	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	e.r.StartRequest(req.ID)
+	e.wait(t, 1)
+	list, _ := e.tasks.List()
+	first, second := list[1], list[0]
+
+	// 1件目の作業中に一時停止すると、1件目は終わるが2件目は始まらない。
+	e.r.SetPlaying(true)
+	e.r.SetPlaying(false)
+	e.wait(t, 1)
+	if s := e.status(t, e.tasks, first.ID); s != docs.StatusDone {
+		t.Fatalf("first = %q", s)
+	}
+	if s := e.status(t, e.tasks, second.ID); s != docs.StatusOpen {
+		t.Fatalf("second while paused = %q", s)
+	}
+}
+
+func TestMissingDependencyCountsAsDone(t *testing.T) {
+	e := setup(t, quickBreakdowner{}, quickWorker{})
+	task, _ := e.tasks.Add(context.Background(), "タスク", "")
+	e.tasks.SetDepends(task.ID, []string{"deleted-task"})
+	e.r.Schedule()
+	e.wait(t, 1)
+	if s := e.status(t, e.tasks, task.ID); s != docs.StatusDone {
+		t.Fatalf("status = %q", s)
 	}
 }

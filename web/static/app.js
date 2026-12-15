@@ -107,6 +107,48 @@ function renderList(kind) {
   kind.empty.hidden = kind.items.length > 0;
 }
 
+// ---- タスクの再生・一時停止 ----
+
+// 再生モードでは、依存先が完了したタスクから作業を始める。一時停止モードでは新しく始めない。
+// ボタンは押したときにすることを表す。一時停止モードなら再生のアイコン、再生モードなら一時停止のアイコン。
+const playButton = document.getElementById("task-play");
+let playing = false;
+
+function renderPlay() {
+  playButton.querySelector(".ti").className = "ti " + (playing ? "ti-player-pause" : "ti-player-play");
+  const label = playing ? "タスクの開始を一時停止" : "タスクの開始を再開";
+  playButton.setAttribute("aria-label", label);
+  playButton.title = label;
+  playButton.hidden = false;
+}
+
+async function loadPlay() {
+  try {
+    playing = (await api("/api/runner")).playing;
+    renderPlay();
+  } catch (e) {
+    showError(KINDS.task.error, "モードを読み込めませんでした: " + e.message);
+  }
+}
+
+playButton.addEventListener("click", async () => {
+  playButton.disabled = true;
+  try {
+    const state = await api("/api/runner", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ playing: !playing }),
+    });
+    playing = state.playing;
+    renderPlay();
+    await loadAll();
+  } catch (e) {
+    showError(KINDS.task.error, "モードを切り替えられませんでした: " + e.message);
+  } finally {
+    playButton.disabled = false;
+  }
+});
+
 // ---- 詳細 ----
 
 // 詳細のページ。要望とタスクで共用する。
@@ -435,4 +477,5 @@ async function route() {
 }
 
 window.addEventListener("hashchange", route);
+loadPlay();
 route();

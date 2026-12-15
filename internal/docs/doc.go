@@ -44,7 +44,7 @@ func (d document) get(key string) string {
 	return ""
 }
 
-// set はフロントマターの key の行を書き換える。無ければ先頭に足す。
+// set はフロントマターの key の行を書き換える。無ければ末尾に足す。
 func (d *document) set(key, value string) {
 	line := key + ": " + value
 	for i, l := range d.front {
@@ -53,7 +53,36 @@ func (d *document) set(key, value string) {
 			return
 		}
 	}
-	d.front = append([]string{line}, d.front...)
+	d.front = append(d.front, line)
+}
+
+// del はフロントマターの key の行を消す。
+func (d *document) del(key string) {
+	front := d.front[:0:0]
+	for _, l := range d.front {
+		if k, _, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == key {
+			continue
+		}
+		front = append(front, l)
+	}
+	d.front = front
+}
+
+// parseList はフロントマターの「[a, b]」の形の値を要素に分ける。空の要素は除く。
+func parseList(v string) []string {
+	v = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(v), "["), "]")
+	var list []string
+	for _, s := range strings.Split(v, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			list = append(list, s)
+		}
+	}
+	return list
+}
+
+// formatList は要素をフロントマターの「[a, b]」の形の値にする。
+func formatList(list []string) string {
+	return "[" + strings.Join(list, ", ") + "]"
 }
 
 // String は文書の文字列に戻す。本文が空なら本文の前の空行も付けない。質問があれば本文の後ろに欄を付ける。

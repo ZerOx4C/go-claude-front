@@ -4,6 +4,9 @@
 // タスクのステータスは open → working → done と移る。
 // 要望はタスクがすべて done になったら done にする。
 //
+// タスクは作られても自動では始めない。再生モードのあいだだけ、依存先がすべて完了したタスクを始める。
+// 一時停止モードでは新しく始めない(作業中のものは続ける)。起動したときは一時停止モード。
+//
 // タスク化や作業の途中で利用者の判断が要るときは、質問を文書に記録して asking にする。
 // すべての質問に回答されたら tasking・working に戻し、回答の入った文書で処理をやり直す。
 package pipeline
@@ -13,6 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"slices"
+	"sync"
 	"time"
 
 	"go-claude-front/internal/docs"
@@ -36,6 +42,46 @@ type Breakdowner interface {
 // 将来は Claude に作業させる実装に差し替える。
 type Worker interface {
 	Work(ctx context.Context, task docs.Detail) ([]docs.Question, error)
+}
+
+// Planner はタスクどうしの依存関係を決める。タスクが増えるたびに呼ぶ。
+// tasks はすべてのタスク(added を含む)、added は今回増えたタスクの ID。
+// 戻り値は依存先を書き換えるタスクの ID と、その新しい依存先。added 以外のタスクを含めてもよい。
+// 作業を始めたタスクの依存先は書き換えない。
+// 将来は Claude に問い合わせる実装に差し替える。
+type Planner interface {
+	Plan(ctx context.Context, tasks []docs.Item, added []string) (map[string][]string, error)
+}
+
+// DummyPlanner は仮の Planner。Claude との連携ができるまで使う。
+// 増えたタスクそれぞれを、それより前に作られたタスクのどれか1件に依存させる。前のタスクが無ければ依存させない。
+// 前のタスクだけを選ぶので、依存関係が循環しない。
+type DummyPlanner struct {
+	// Pick は 0 以上 n 未満の数を返す。nil なら乱数を使う。テストで選び方を決めるのに使う。
+	Pick func(n int) int
+}
+
+// Plan は added のタスクそれぞれに、それより前に作られたタスクを1件選んで依存先にする。
+func (p DummyPlanner) Plan(_ context.Context, tasks []docs.Item, added []string) (map[string][]string, error) {
+	pick := p.Pick
+	if pick == nil {
+		pick = rand.IntN
+	}
+	// ID は作成日時で始まるので、ID の順が作られた順になる。
+	ids := make([]string, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+	}
+	slices.Sort(ids)
+	plan := map[string][]string{}
+	for _, id := range added {
+		i, ok := slices.BinarySearch(ids, id)
+		if !ok || i == 0 {
+			continue
+		}
+		plan[id] = []string{ids[pick(i)]}
+	}
+	return plan, nil
 }
 
 // DummyBreakdowner は仮の Breakdowner。Claude との連携ができるまで使う。
@@ -96,13 +142,96 @@ type Runner struct {
 	tasks    *docs.Store
 	b        Breakdowner
 	w        Worker
+	p        Planner
 	done     func(id string) // テスト用。要望やタスク1件の処理が終わったら呼ぶ
+
+	// mu は playing を守り、Schedule を1つずつ動かす。同じタスクを二重に始めないようにする。
+	mu      sync.Mutex
+	playing bool
 }
 
-// NewRunner は Runner を返す。ctx が終わると進行中の処理をやめる。
+// NewRunner は Runner を一時停止モードで返す。ctx が終わると進行中の処理をやめる。
 // やめた要望やタスクは tasking・working のまま残り、次の起動の Resume で続ける。
-func NewRunner(ctx context.Context, requests, tasks *docs.Store, b Breakdowner, w Worker) *Runner {
-	return &Runner{ctx: ctx, requests: requests, tasks: tasks, b: b, w: w, done: func(string) {}}
+func NewRunner(ctx context.Context, requests, tasks *docs.Store, b Breakdowner, w Worker, p Planner) *Runner {
+	return &Runner{ctx: ctx, requests: requests, tasks: tasks, b: b, w: w, p: p, done: func(string) {}}
+}
+
+// Playing は再生モードなら true を返す。
+func (r *Runner) Playing() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.playing
+}
+
+// SetPlaying は再生モード(true)か一時停止モード(false)にする。再生モードにしたら、始められるタスクを始める。
+// 一時停止モードにしても、作業中のタスクは止めない。
+func (r *Runner) SetPlaying(playing bool) {
+	r.mu.Lock()
+	r.playing = playing
+	r.mu.Unlock()
+	r.Schedule()
+}
+
+// Schedule は再生モードなら、未着手のタスクのうち依存先がすべて完了したものを始める。
+// 依存先が見つからない(削除された)ときは、完了したものとみなす。
+// 始めたタスクは working にしてから戻る。タスクが増えたとき、完了したとき、削除したときに呼ぶ。
+func (r *Runner) Schedule() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.playing {
+		return
+	}
+	list, err := r.tasks.List()
+	if err != nil {
+		log.Printf("schedule: %v", err)
+		return
+	}
+	status := map[string]string{}
+	for _, t := range list {
+		status[t.ID] = t.Status
+	}
+	// 古いものから始める。
+	for _, t := range slices.Backward(list) {
+		if t.Status != docs.StatusOpen {
+			continue
+		}
+		ready := true
+		for _, dep := range t.Depends {
+			if s, ok := status[dep]; ok && s != docs.StatusDone {
+				ready = false
+				break
+			}
+		}
+		if !ready {
+			continue
+		}
+		if err := r.StartTask(t.ID); err != nil && !errors.Is(err, docs.ErrStatusChanged) {
+			log.Printf("schedule: start task %s: %v", t.ID, err)
+		}
+	}
+}
+
+// updateDepends は added のタスクが増えたことを Planner に伝え、返ってきた依存先を記録する。
+// 作業を始めたタスクの依存先は書き換えない。
+func (r *Runner) updateDepends(added []string) {
+	if len(added) == 0 {
+		return
+	}
+	list, err := r.tasks.List()
+	if err != nil {
+		log.Printf("plan depends: %v", err)
+		return
+	}
+	plan, err := r.p.Plan(r.ctx, list, added)
+	if err != nil {
+		log.Printf("plan depends: %v", err)
+		return
+	}
+	for id, deps := range plan {
+		if err := r.tasks.SetDepends(id, deps); err != nil && !errors.Is(err, docs.ErrNotOpen) {
+			log.Printf("set depends %s: %v", id, err)
+		}
+	}
 }
 
 // StartRequest は未着手の要望 id を tasking にしてからタスク化を始める。
@@ -151,11 +280,16 @@ func (r *Runner) answer(s *docs.Store, id string, answers map[int]docs.Answer, r
 
 // Resume は前回の終了で途中で止まった要望(tasking)とタスク(working)の処理を続ける。
 // 質問中(asking)のまま、すべて回答済みになっているもの(回答の記録と再開のあいだで止まったもの)も再開する。
+// 未着手のタスクは、再生モードにするまで始めない。
 func (r *Runner) Resume() error {
 	if err := r.resume(r.requests, docs.StatusTasking, r.runRequest); err != nil {
 		return err
 	}
-	return r.resume(r.tasks, docs.StatusWorking, r.runTask)
+	if err := r.resume(r.tasks, docs.StatusWorking, r.runTask); err != nil {
+		return err
+	}
+	r.Schedule()
+	return nil
 }
 
 func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
@@ -221,7 +355,7 @@ func (r *Runner) goRun(id string, run func(string)) {
 	}()
 }
 
-// runRequest は tasking の要望 id をタスクに分け、タスクの作業を始めてから要望を tasked にする。
+// runRequest は tasking の要望 id をタスクに分け、依存関係を決めてから要望を tasked にする。
 // タスク化に失敗したら要望を open に戻し、編集・削除できるようにする。
 func (r *Runner) runRequest(id string) {
 	taskIDs, questions, err := r.breakdown(id)
@@ -242,13 +376,10 @@ func (r *Runner) runRequest(id string) {
 		}
 		return
 	}
-	// タスクを working にしてから要望を tasked にする。逆の順だと、画面が「要望は tasked、タスクは open」の
-	// 間を読んだときに、進行中のものが無いと見て読み直しをやめてしまう。
-	for _, tid := range taskIDs {
-		if err := r.StartTask(tid); err != nil {
-			log.Printf("tasking %s: start task %s: %v", id, tid, err)
-		}
-	}
+	r.updateDepends(taskIDs)
+	// 再生モードなら、始められるタスクを working にしてから要望を tasked にする。逆の順だと、画面が
+	// 「要望は tasked、タスクは open」の間を読んだときに、進行中のものが無いと見て読み直しをやめてしまう。
+	r.Schedule()
 	if err := r.requests.SetStatus(id, docs.StatusTasking, docs.StatusTasked); err != nil {
 		log.Printf("tasking %s: finish: %v", id, err)
 		return
@@ -257,10 +388,11 @@ func (r *Runner) runRequest(id string) {
 	r.CheckRequestDone(id)
 }
 
-// breakdown は要望 id をタスクに分けて保存し、作業を始めるタスクの ID を返す。
+// breakdown は要望 id をタスクに分けて保存し、作ったタスクの ID を返す。
 // Breakdowner が質問を返したら、タスクは作らずに質問を返す。
 func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
-	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さずに未着手のものを返す。
+	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さない。
+	// 依存関係を決める前に止まっていた場合に備えて、依存先の無い未着手のタスクを増えたものとして返す。
 	existing, err := r.tasks.List()
 	if err != nil {
 		return nil, nil, fmt.Errorf("list tasks: %w", err)
@@ -270,7 +402,7 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 	for _, t := range existing {
 		if t.Request == id {
 			found = true
-			if t.Status == docs.StatusOpen {
+			if t.Status == docs.StatusOpen && len(t.Depends) == 0 {
 				ids = append(ids, t.ID)
 			}
 		}
@@ -330,4 +462,6 @@ func (r *Runner) runTask(id string) {
 		return
 	}
 	r.CheckRequestDone(task.Request)
+	// このタスクに依存していたタスクを始められるようになったかもしれない。
+	r.Schedule()
 }

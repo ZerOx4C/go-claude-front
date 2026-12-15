@@ -36,12 +36,12 @@ func main() {
 		}
 	}
 
-	// slug、名前、タスク化、作業は、Claude との連携ができるまで仮のものを使う。
+	// slug、名前、タスク化、依存関係、作業は、Claude との連携ができるまで仮のものを使う。
 	titles := title.Dummy{}
 	reqStore := docs.NewStore(cfg.RequestsDir, slug.Dummy{})
 	taskStore := docs.NewStore(cfg.TasksDir, slug.Dummy{})
 	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
-		pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second})
+		pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
 	if err := runner.Resume(); err != nil {
 		log.Fatalf("resume pipeline: %v", err)
 	}
@@ -84,7 +84,21 @@ func main() {
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
 	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, runner.AnswerRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, runner.AnswerTask))
-	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。タスクは作られるとすぐに作業が始まる。
+	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
+	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
+	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, runnerState{Playing: runner.Playing()})
+	})
+	mux.HandleFunc("PUT /api/runner", func(w http.ResponseWriter, r *http.Request) {
+		var in runnerState
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&in); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		runner.SetPlaying(in.Playing)
+		writeJSON(w, http.StatusOK, runnerState{Playing: runner.Playing()})
+	})
+	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +112,9 @@ func main() {
 			return
 		}
 		// 残りのタスクがすべて完了していれば、要望を完了にする。
+		// 消したタスクに依存していたタスクは、始められるようになる。
 		runner.CheckRequestDone(task.Request)
+		runner.Schedule()
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -169,6 +185,11 @@ func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error
 		}
 		writeJSON(w, http.StatusOK, d)
 	}
+}
+
+// runnerState はタスクを始めるかどうかのモード。
+type runnerState struct {
+	Playing bool `json:"playing"`
 }
 
 // input は要望の追加・編集で受け取る JSON。

@@ -59,6 +59,8 @@ type Item struct {
 	Created string `json:"created"`
 	// Request はタスクの元になった要望の ID(フロントマターの request)。要望の文書では空。
 	Request string `json:"request,omitempty"`
+	// Depends はタスクが依存するタスクの ID(フロントマターの depends)。依存先がすべて完了するまで作業を始めない。
+	Depends []string `json:"depends,omitempty"`
 }
 
 // Detail は文書1件の見出し情報と本文。
@@ -228,6 +230,23 @@ func (s *Store) SetStatus(id, from, to string) error {
 	return s.write(id, raw)
 }
 
+// SetDepends は未着手の文書の依存先を deps にする。deps が空なら depends の行を消す。
+// 作業を始めたあとの文書は書き換えず、ErrNotOpen を返す。
+func (s *Store) SetDepends(id string, deps []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, raw, err := s.readOpen(id)
+	if err != nil {
+		return err
+	}
+	if len(deps) == 0 {
+		raw.del("depends")
+	} else {
+		raw.set("depends", formatList(deps))
+	}
+	return s.write(id, raw)
+}
+
 // AskQuestions は文書のステータスが from のときだけ、質問 qs を記録して asking にする。
 // それまでの質問は残し、後ろに足す。from と違えば ErrStatusChanged を返す。
 func (s *Store) AskQuestions(id, from string, qs []Question) error {
@@ -329,7 +348,8 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 		title = id // title の無い文書(手で置いたものなど)はファイル名で出す
 	}
 	return Detail{
-		Item:      Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"), Request: raw.get("request")},
+		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"),
+			Request: raw.get("request"), Depends: parseList(raw.get("depends"))},
 		Body:      raw.body,
 		Questions: raw.questions,
 	}, raw, nil

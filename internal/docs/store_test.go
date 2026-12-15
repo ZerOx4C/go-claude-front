@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,5 +164,40 @@ func TestAddExtraAndSetStatus(t *testing.T) {
 	d, err := s.Get(it.ID)
 	if err != nil || d.Status != StatusTasking || d.Request != "20261215-000000-req" {
 		t.Fatalf("Get = %+v, %v", d, err)
+	}
+}
+
+func TestSetDepends(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStore(dir, slug.Dummy{})
+	it, err := s.Add(context.Background(), "タスク", "本文", Field{Key: "request", Value: "r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetDepends(it.ID, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := s.Get(it.ID)
+	if !slices.Equal(d.Depends, []string{"a", "b"}) || d.Request != "r1" || d.Body != "本文" {
+		t.Fatalf("after set = %+v", d)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, it.ID+".md"))
+	if !strings.Contains(string(data), "\nrequest: r1\ndepends: [a, b]\n---\n") {
+		t.Fatalf("file = %s", data)
+	}
+
+	// 空にすると depends の行を消す。
+	if err := s.SetDepends(it.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(filepath.Join(dir, it.ID+".md"))
+	if d, _ := s.Get(it.ID); d.Depends != nil || strings.Contains(string(data), "depends") {
+		t.Fatalf("after clear = %+v, file = %s", d, data)
+	}
+
+	// 作業を始めたあとは書き換えない。
+	s.SetStatus(it.ID, StatusOpen, StatusWorking)
+	if err := s.SetDepends(it.ID, []string{"a"}); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("SetDepends working err = %v", err)
 	}
 }
