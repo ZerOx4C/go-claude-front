@@ -17,7 +17,16 @@
   </header>
   <p id="request-error" class="error" hidden></p>
   <p id="request-empty" class="empty" hidden>要望はまだありません。</p>
-  <ul id="request-list"></ul>
+  <ul id="request-list" class="doc-list"></ul>
+</section>
+
+<section class="panel">
+  <header class="panel-header">
+    <h2>タスク</h2>
+  </header>
+  <p id="task-error" class="error" hidden></p>
+  <p id="task-empty" class="empty" hidden>タスクはまだありません。</p>
+  <ul id="task-list" class="doc-list"></ul>
 </section>
 
 <dialog id="request-dialog">
@@ -36,7 +45,7 @@
 <dialog id="detail-dialog">
   <div class="dialog-inner">
     <h2 id="detail-title"></h2>
-    <p class="detail-meta"><span id="detail-status" class="status"></span> <span id="detail-created"></span></p>
+    <p class="detail-meta"><span id="detail-status" class="status"></span> <span id="detail-created"></span> <span id="detail-request"></span></p>
     <div id="detail-body" class="detail-body"></div>
     <p id="detail-error" class="error" hidden></p>
     <div class="dialog-actions">

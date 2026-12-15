@@ -1,33 +1,33 @@
-package requests
+package docs
 
 import "strings"
 
-// doc は要望の文書を、先頭の「---」で囲まれたフロントマターの行と本文に分けたもの。
+// document は文書を、先頭の「---」で囲まれたフロントマターの行と本文に分けたもの。
 // 知らないキーの行も順番どおりに残し、書き戻したときに消えないようにする。
-type doc struct {
+type document struct {
 	front []string // フロントマターの行(「---」は含めない)。フロントマターが無ければ nil
 	body  string   // 本文(前後の空白を除いたもの)
 }
 
-// parseDoc は文書を doc に分ける。改行は LF にそろえる。
-func parseDoc(s string) doc {
+// parseDocument は文書を document に分ける。改行は LF にそろえる。
+func parseDocument(s string) document {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	if rest, ok := strings.CutPrefix(s, "---\n"); ok {
 		lines := strings.Split(rest, "\n")
 		for i, line := range lines {
 			if strings.TrimSpace(line) == "---" {
-				return doc{
+				return document{
 					front: lines[:i],
 					body:  strings.TrimSpace(strings.Join(lines[i+1:], "\n")),
 				}
 			}
 		}
 	}
-	return doc{body: strings.TrimSpace(s)}
+	return document{body: strings.TrimSpace(s)}
 }
 
 // get はフロントマターの「key: value」の値を返す。無ければ空文字を返す。
-func (d doc) get(key string) string {
+func (d document) get(key string) string {
 	for _, line := range d.front {
 		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == key {
 			return strings.TrimSpace(v)
@@ -37,7 +37,7 @@ func (d doc) get(key string) string {
 }
 
 // set はフロントマターの key の行を書き換える。無ければ先頭に足す。
-func (d *doc) set(key, value string) {
+func (d *document) set(key, value string) {
 	line := key + ": " + value
 	for i, l := range d.front {
 		if k, _, ok := strings.Cut(l, ":"); ok && strings.TrimSpace(k) == key {
@@ -49,7 +49,7 @@ func (d *doc) set(key, value string) {
 }
 
 // String は文書の文字列に戻す。本文が空なら本文の前の空行も付けない。
-func (d doc) String() string {
+func (d document) String() string {
 	var b strings.Builder
 	b.WriteString("---\n")
 	for _, line := range d.front {

@@ -13,20 +13,22 @@ button.danger:hover { background: #fbecee; }
 button:disabled { opacity: 0.6; cursor: default; }
 input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 
+.panel + .panel { margin-top: 1rem; }
 .panel { border: 1px solid #999; border-radius: 8px; overflow: hidden; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.75rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
 
-#request-list { list-style: none; margin: 0; padding: 0; }
-#request-list li { border-top: 1px solid #ddd; }
-#request-list li:first-child { border-top: none; }
+.doc-list { list-style: none; margin: 0; padding: 0; }
+.doc-list li { border-top: 1px solid #ddd; }
+.doc-list li:first-child { border-top: none; }
 /* 行全体を押せるボタンにする。見た目はボタンらしくしない。 */
-#request-list button { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; width: 100%; padding: 0.6rem 0.75rem; border: none; border-radius: 0; background: none; text-align: left; }
-#request-list button:hover { background: #f6f8fc; }
-.request-title { overflow-wrap: anywhere; }
+.doc-list button { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; width: 100%; padding: 0.6rem 0.75rem; border: none; border-radius: 0; background: none; text-align: left; }
+.doc-list button:hover { background: #f6f8fc; }
+.doc-title { overflow-wrap: anywhere; }
 .status { flex: none; font-size: 0.85rem; padding: 0.1rem 0.6rem; border-radius: 999px; background: #eee; color: #333; }
 .status-open { background: #e3edfc; color: #1f4f99; }
-.status-tasked { background: #fdf1d8; color: #7a5300; }
-.status-done { background: #e2f4e4; color: #23662d; }
+.status-tasking { background: #fdf1d8; color: #7a5300; }
+.status-tasked { background: #e2f4e4; color: #23662d; }
+.status-done { background: #e6e6e6; color: #555; }
 
 .empty, .error { margin: 0; padding: 0.75rem; }
 .error { color: #b00020; }

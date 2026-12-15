@@ -1,6 +1,6 @@
-// Package requests は要望を1件1ファイルの Markdown 文書として保存し、読み出す。
+// Package docs は要望やタスクを1件1ファイルの Markdown 文書として保存し、読み出す。
 // サブエージェントがファイルをそのまま読めるよう、DB は使わない。
-package requests
+package docs
 
 import (
 	"context"
@@ -18,37 +18,48 @@ import (
 	"go-claude-front/internal/slug"
 )
 
-// StatusOpen は追加したばかりの要望のステータス。
-const StatusOpen = "open"
+// 文書の status の値。
+const (
+	// StatusOpen は未着手。追加したばかりの文書はこの状態になり、この状態の間だけ編集・削除できる。
+	StatusOpen = "open"
+	// StatusTasking は要望をタスクに分けている最中。
+	StatusTasking = "tasking"
+	// StatusTasked は要望をタスクに分け終えた状態。
+	StatusTasked = "tasked"
+)
 
 var (
-	// ErrEmptyTitle は名前が空白だけの要望を追加・編集しようとしたときのエラー。
+	// ErrEmptyTitle は名前が空白だけの文書を追加・編集しようとしたときのエラー。
 	ErrEmptyTitle = errors.New("title is empty")
-	// ErrNotFound は指定した ID の要望が無いときのエラー。
-	ErrNotFound = errors.New("request not found")
-	// ErrNotOpen は未着手(open)でない要望を編集・削除しようとしたときのエラー。
-	ErrNotOpen = errors.New("request is not open")
+	// ErrNotFound は指定した ID の文書が無いときのエラー。
+	ErrNotFound = errors.New("not found")
+	// ErrNotOpen は未着手(open)でない文書を編集・削除しようとしたときのエラー。
+	ErrNotOpen = errors.New("not open")
+	// ErrStatusChanged は SetStatus で、文書のステータスが想定と違っていたときのエラー。
+	ErrStatusChanged = errors.New("status changed")
 )
 
 // validID は ID に使える文字。パスの区切りや「..」で dir の外を指せないようにする。
 var validID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._-]*$`)
 
-// Request は要望1件の見出し情報。本文は一覧に要らないので持たない。
-type Request struct {
+// Item は文書1件の見出し情報。本文は一覧に要らないので持たない。
+type Item struct {
 	// ID はファイル名から拡張子を除いたもの(例: 20261215-094500-add-login-rate-limit)。
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Status  string `json:"status"`
 	Created string `json:"created"`
+	// Request はタスクの元になった要望の ID(フロントマターの request)。要望の文書では空。
+	Request string `json:"request,omitempty"`
 }
 
-// Detail は要望1件の見出し情報と本文。
+// Detail は文書1件の見出し情報と本文。
 type Detail struct {
-	Request
+	Item
 	Body string `json:"body"`
 }
 
-// Store は dir 直下の *.md を要望として扱う。
+// Store は dir 直下の *.md を文書として扱う。
 type Store struct {
 	dir   string
 	slugs slug.Generator
@@ -58,22 +69,22 @@ type Store struct {
 	now func() time.Time
 }
 
-// NewStore は dir に要望を置く Store を返す。dir は最初の追加のときに作る。
+// NewStore は dir に文書を置く Store を返す。dir は最初の追加のときに作る。
 // ファイル名に入れる slug は slugs で作る。
 func NewStore(dir string, slugs slug.Generator) *Store {
 	return &Store{dir: dir, slugs: slugs, now: time.Now}
 }
 
-// List は要望を新しい順に返す。フォルダが無ければ空を返す。
-func (s *Store) List() ([]Request, error) {
+// List は文書を新しい順に返す。フォルダが無ければ空を返す。
+func (s *Store) List() ([]Item, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return []Request{}, nil
+		return []Item{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	list := []Request{}
+	list := []Item{}
 	for _, e := range entries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".md" {
 			continue
@@ -83,42 +94,47 @@ func (s *Store) List() ([]Request, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
-		list = append(list, d.Request)
+		list = append(list, d.Item)
 	}
 	// ファイル名は作成日時で始まるので、名前の逆順が新しい順になる。
 	sort.Slice(list, func(i, j int) bool { return list[i].ID > list[j].ID })
 	return list, nil
 }
 
-// Add は要望を open で保存し、保存したものを返す。
+// Field はフロントマターの1行。
+type Field struct{ Key, Value string }
+
+// Add は文書を open で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
 // ファイル名は「作成日時-slug.md」にする。同じ名前があれば slug の後ろに -2、-3… を付ける。
-func (s *Store) Add(ctx context.Context, title, body string) (Request, error) {
+func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (Item, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
-		return Request{}, err
+		return Item{}, err
 	}
 
 	// slug の取得は時間がかかりうるので、ロックの外で行う。
 	raw, err := s.slugs.Generate(ctx, title, body)
 	if err != nil {
-		return Request{}, fmt.Errorf("generate slug: %w", err)
+		return Item{}, fmt.Errorf("generate slug: %w", err)
 	}
 	sl, err := slug.Normalize(raw)
 	if err != nil {
-		return Request{}, fmt.Errorf("generate slug %q: %w", raw, err)
+		return Item{}, fmt.Errorf("generate slug %q: %w", raw, err)
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
-		return Request{}, err
+		return Item{}, err
 	}
 	t := s.now()
-	r := Request{Title: title, Status: StatusOpen, Created: t.Format("2006-01-02 15:04")}
-	content := doc{
-		front: []string{"title: " + r.Title, "created: " + r.Created, "status: " + r.Status},
-		body:  body,
-	}.String()
+	r := Item{Title: title, Status: StatusOpen, Created: t.Format("2006-01-02 15:04")}
+	front := []string{"title: " + r.Title, "created: " + r.Created, "status: " + r.Status}
+	for _, f := range extra {
+		front = append(front, f.Key+": "+f.Value)
+	}
+	content := document{front: front, body: body}.String()
+	r.Request = document{front: front}.get("request")
 
 	base := t.Format("20060102-150405") + "-" + sl
 	for n := 1; ; n++ {
@@ -131,22 +147,22 @@ func (s *Store) Add(ctx context.Context, title, body string) (Request, error) {
 			continue
 		}
 		if err != nil {
-			return Request{}, err
+			return Item{}, err
 		}
 		if _, err := f.WriteString(content); err != nil {
 			f.Close()
-			return Request{}, err
+			return Item{}, err
 		}
 		return r, f.Close()
 	}
 }
 
-// Get は要望1件を本文付きで返す。
+// Get は文書1件を本文付きで返す。
 func (s *Store) Get(id string) (Detail, error) {
 	return s.read(id)
 }
 
-// Update は未着手の要望の名前と本文を書き換え、書き換えたものを返す。
+// Update は未着手の文書の名前と本文を書き換え、書き換えたものを返す。
 // ファイル名と、名前以外のフロントマター(created、status など)はそのまま残す。
 func (s *Store) Update(id, title, body string) (Detail, error) {
 	title, body, err := cleanInput(title, body)
@@ -168,7 +184,7 @@ func (s *Store) Update(id, title, body string) (Detail, error) {
 	return d, nil
 }
 
-// Delete は未着手の要望のファイルを消す。
+// Delete は未着手の文書のファイルを消す。
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -178,47 +194,63 @@ func (s *Store) Delete(id string) error {
 	return os.Remove(s.path(id))
 }
 
+// SetStatus は文書のステータスが from のときだけ to に書き換える。
+// from と違えば ErrStatusChanged を返す(その間に削除・編集・ほかの処理が入った場合)。
+func (s *Store) SetStatus(id, from, to string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, raw, err := s.readRaw(id)
+	if err != nil {
+		return err
+	}
+	if d.Status != from {
+		return ErrStatusChanged
+	}
+	raw.set("status", to)
+	return writeFileReplace(s.path(id), raw.String())
+}
+
 func (s *Store) path(id string) string {
 	return filepath.Join(s.dir, id+".md")
 }
 
-// read は要望1件を読む。
+// read は文書1件を読む。
 func (s *Store) read(id string) (Detail, error) {
 	d, _, err := s.readRaw(id)
 	return d, err
 }
 
-// readOpen は要望1件を読み、未着手でなければ ErrNotOpen を返す。
-func (s *Store) readOpen(id string) (Detail, doc, error) {
+// readOpen は文書1件を読み、未着手でなければ ErrNotOpen を返す。
+func (s *Store) readOpen(id string) (Detail, document, error) {
 	d, raw, err := s.readRaw(id)
 	if err != nil {
-		return Detail{}, doc{}, err
+		return Detail{}, document{}, err
 	}
 	if d.Status != StatusOpen {
-		return Detail{}, doc{}, ErrNotOpen
+		return Detail{}, document{}, ErrNotOpen
 	}
 	return d, raw, nil
 }
 
-func (s *Store) readRaw(id string) (Detail, doc, error) {
+func (s *Store) readRaw(id string) (Detail, document, error) {
 	if !validID.MatchString(id) {
-		return Detail{}, doc{}, ErrNotFound
+		return Detail{}, document{}, ErrNotFound
 	}
 	data, err := os.ReadFile(s.path(id))
 	if errors.Is(err, fs.ErrNotExist) {
-		return Detail{}, doc{}, ErrNotFound
+		return Detail{}, document{}, ErrNotFound
 	}
 	if err != nil {
-		return Detail{}, doc{}, err
+		return Detail{}, document{}, err
 	}
-	raw := parseDoc(string(data))
+	raw := parseDocument(string(data))
 	title := raw.get("title")
 	if title == "" {
 		title = id // title の無い文書(手で置いたものなど)はファイル名で出す
 	}
 	return Detail{
-		Request: Request{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created")},
-		Body:    raw.body,
+		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"), Request: raw.get("request")},
+		Body: raw.body,
 	}, raw, nil
 }
 

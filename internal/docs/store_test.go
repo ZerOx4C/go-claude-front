@@ -1,4 +1,4 @@
-package requests
+package docs
 
 import (
 	"context"
@@ -142,5 +142,26 @@ func TestInvalidID(t *testing.T) {
 		if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Get(%q) err = %v", id, err)
 		}
+	}
+}
+
+func TestAddExtraAndSetStatus(t *testing.T) {
+	s := NewStore(t.TempDir(), slug.Dummy{})
+	it, err := s.Add(context.Background(), "タスク", "", Field{"request", "20261215-000000-req"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it.Request != "20261215-000000-req" {
+		t.Fatalf("Request = %q", it.Request)
+	}
+	if err := s.SetStatus(it.ID, StatusTasking, StatusTasked); !errors.Is(err, ErrStatusChanged) {
+		t.Fatalf("SetStatus from wrong status err = %v", err)
+	}
+	if err := s.SetStatus(it.ID, StatusOpen, StatusTasking); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Get(it.ID)
+	if err != nil || d.Status != StatusTasking || d.Request != "20261215-000000-req" {
+		t.Fatalf("Get = %+v, %v", d, err)
 	}
 }

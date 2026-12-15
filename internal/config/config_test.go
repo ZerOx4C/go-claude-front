@@ -12,8 +12,8 @@ func TestLoadWithoutFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.RequestsDir != filepath.Join("data", "requests") {
-		t.Fatalf("RequestsDir = %q", cfg.RequestsDir)
+	if cfg.RequestsDir != filepath.Join("data", "requests") || cfg.TasksDir != filepath.Join("data", "tasks") {
+		t.Fatalf("cfg = %+v", cfg)
 	}
 }
 
@@ -47,5 +47,20 @@ func TestLoadInvalidYAML(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "config.yaml") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLoadTasksDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("tasks_dir: ../.flow/tasks\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(filepath.Dir(dir), ".flow", "tasks"); cfg.TasksDir != want {
+		t.Fatalf("TasksDir = %q, want %q", cfg.TasksDir, want)
 	}
 }

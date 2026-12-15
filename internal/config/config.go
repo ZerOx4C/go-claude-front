@@ -22,12 +22,15 @@ type Config struct {
 	DevMode bool
 	// RequestsDir は要望の文書を置くフォルダ(config.yaml の requests_dir、既定 "data/requests")。
 	RequestsDir string
+	// TasksDir はタスクの文書を置くフォルダ(config.yaml の tasks_dir、既定 "data/tasks")。
+	TasksDir string
 }
 
 // file は config.yaml の中身。書かれていない項目は既定値を使う。
 type file struct {
-	// RequestsDir の相対パスは config.yaml のあるフォルダから数える。
+	// 相対パスは config.yaml のあるフォルダから数える。
 	RequestsDir string `yaml:"requests_dir"`
+	TasksDir    string `yaml:"tasks_dir"`
 }
 
 // Load は path の設定ファイルと環境変数から設定を読む。設定ファイルが無ければすべて既定値にする。
@@ -36,6 +39,7 @@ func Load(path string) (Config, error) {
 		Addr:        getEnv("CLAUDE_FRONT_ADDR", ":8080"),
 		DevMode:     os.Getenv("DEV_MODE") == "1",
 		RequestsDir: filepath.Join("data", "requests"),
+		TasksDir:    filepath.Join("data", "tasks"),
 	}
 
 	data, err := os.ReadFile(path)
@@ -51,6 +55,9 @@ func Load(path string) (Config, error) {
 	}
 	if f.RequestsDir != "" {
 		cfg.RequestsDir = resolve(filepath.Dir(path), f.RequestsDir)
+	}
+	if f.TasksDir != "" {
+		cfg.TasksDir = resolve(filepath.Dir(path), f.TasksDir)
 	}
 	return cfg, nil
 }
