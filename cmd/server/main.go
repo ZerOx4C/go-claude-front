@@ -7,32 +7,30 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 
+	"go-claude-front/internal/config"
 	"go-claude-front/internal/requests"
 	"go-claude-front/web"
 )
 
 func main() {
-	// 待ち受けアドレスは CLAUDE_FRONT_ADDR で変えられる。既定は :8080。
-	addr := getEnv("CLAUDE_FRONT_ADDR", ":8080")
-	// 要望などの文書は CLAUDE_FRONT_DATA_DIR の下に置く。既定は作業フォルダの data。
-	dataDir := getEnv("CLAUDE_FRONT_DATA_DIR", "data")
-	// DEV_MODE=1 のときは画面ファイルをディスクから配信し、ビルドし直さずに変更を反映する。
-	devMode := os.Getenv("DEV_MODE") == "1"
+	// 設定は作業フォルダの config.yaml から読む。無ければ既定値で動く。
+	cfg, err := config.Load(config.DefaultPath)
+	if err != nil {
+		log.Fatalf("config: %v", err)
+	}
 
 	var staticFS fs.FS
-	if devMode {
+	if cfg.DevMode {
 		staticFS = os.DirFS("web/static")
 	} else {
-		var err error
 		staticFS, err = web.StaticFS()
 		if err != nil {
 			log.Fatalf("static files: %v", err)
 		}
 	}
 
-	reqStore := requests.NewStore(filepath.Join(dataDir, "requests"))
+	reqStore := requests.NewStore(cfg.RequestsDir)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", func(w http.ResponseWriter, r *http.Request) {
@@ -71,18 +69,10 @@ func main() {
 		files.ServeHTTP(w, r)
 	}))
 
-	log.Printf("listening on %s (dev mode: %v, data dir: %s)", addr, devMode, dataDir)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	log.Printf("listening on %s (dev mode: %v, requests dir: %s)", cfg.Addr, cfg.DevMode, cfg.RequestsDir)
+	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
 		log.Fatalf("server: %v", err)
 	}
-}
-
-// getEnv は環境変数の値を返す。未設定または空文字のときは fallback を返す。
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

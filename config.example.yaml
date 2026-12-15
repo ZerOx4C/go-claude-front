@@ -1,0 +1,7 @@
+# go-claude-front の設定。config.yaml という名前で複製して使う。
+# config.yaml が無ければ、ここに書いた既定値で動く。
+
+# 要望の文書(1件1ファイルの Markdown)を置くフォルダ。
+# 相対パスは config.yaml のあるフォルダから数える。
+# 例: ワークスペースの .flow/requests を使うなら ../.flow/requests
+requests_dir: data/requests
