@@ -318,7 +318,6 @@ const taskView = new DetailView(KINDS.task, document.getElementById("page-task")
 // 追加と編集で共用するページ。editingId が null なら追加、ID が入っていればその要望の編集。
 const form = document.getElementById("request-form");
 const formHeading = document.getElementById("request-form-heading");
-const titleInput = document.getElementById("request-title");
 const bodyInput = document.getElementById("request-body");
 const formError = document.getElementById("request-form-error");
 const submitButton = document.getElementById("request-submit");
@@ -338,7 +337,6 @@ async function showForm(id) {
   if (id) {
     try {
       const request = await api(docURL(KINDS.request, id));
-      titleInput.value = request.title;
       bodyInput.value = request.body;
       if (request.status !== "open") {
         submitButton.disabled = true;
@@ -349,14 +347,14 @@ async function showForm(id) {
       showError(formError, "要望を開けませんでした: " + e.message);
     }
   }
-  titleInput.focus();
+  bodyInput.focus();
 }
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  // 名前は省ける。省いたら、サーバーが内容から作る。
-  if (titleInput.value.trim() === "" && bodyInput.value.trim() === "") {
-    showError(formError, "名前か内容を入力してください。");
+  // 名前は入力させず、サーバーが内容から作る。編集したときも内容から作り直す。
+  if (bodyInput.value.trim() === "") {
+    showError(formError, "内容を入力してください。");
     bodyInput.focus();
     return;
   }
@@ -366,7 +364,7 @@ form.addEventListener("submit", async (e) => {
     const saved = await api(id ? docURL(KINDS.request, id) : KINDS.request.api, {
       method: id ? "PUT" : "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: titleInput.value, body: bodyInput.value }),
+      body: JSON.stringify({ body: bodyInput.value }),
     });
     // 編集したら、保存した内容を要望のページで見せる。追加したら一覧に戻る。
     go(id ? pageHash(KINDS.request, saved.id) : "#/");
