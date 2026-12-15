@@ -26,6 +26,10 @@ const (
 	StatusTasking = "tasking"
 	// StatusTasked は要望をタスクに分け終えた状態。
 	StatusTasked = "tasked"
+	// StatusWorking はタスクの作業中。
+	StatusWorking = "working"
+	// StatusDone は完了。タスクは作業を終えた状態、要望はすべてのタスクが完了した状態。
+	StatusDone = "done"
 )
 
 var (
@@ -63,9 +67,10 @@ type Detail struct {
 type Store struct {
 	dir   string
 	slugs slug.Generator
-	// mu はファイルの書き換えを直列にする。同じ秒に同じ slug の追加が重なったときのファイル名の決定と、
-	// 編集・削除の前のステータスの確認から書き換えまでを、このプロセスの中で割り込ませない。
-	mu  sync.Mutex
+	// mu はこのプロセスの中での読み書きを守る。書き換えは Lock で直列にし、同じ秒に同じ slug の追加が
+	// 重なったときのファイル名の決定と、ステータスの確認から書き換えまでに割り込ませない。
+	// 読み出しは RLock にする。Windows では読んでいる最中のファイルを置き換えられないため。
+	mu  sync.RWMutex
 	now func() time.Time
 }
 
@@ -77,6 +82,8 @@ func NewStore(dir string, slugs slug.Generator) *Store {
 
 // List は文書を新しい順に返す。フォルダが無ければ空を返す。
 func (s *Store) List() ([]Item, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return []Item{}, nil
@@ -159,6 +166,8 @@ func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (It
 
 // Get は文書1件を本文付きで返す。
 func (s *Store) Get(id string) (Detail, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return s.read(id)
 }
 
@@ -279,9 +288,23 @@ func writeFileReplace(path, content string) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := renameRetry(tmp.Name(), path); err != nil {
 		os.Remove(tmp.Name())
 		return err
 	}
 	return nil
+}
+
+// renameRetry は os.Rename を、失敗したら少し待って何度かやり直す。
+// Windows では、ほかのプロセス(文書を読むサブエージェントなど)が開いているファイルを置き換えられず、
+// Access is denied になる。読み終わるのを待てば置き換えられる。
+func renameRetry(from, to string) error {
+	var err error
+	for i := 0; i < 10; i++ {
+		if err = os.Rename(from, to); err == nil {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return err
 }

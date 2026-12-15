@@ -12,8 +12,8 @@ import (
 
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
+	"go-claude-front/internal/pipeline"
 	"go-claude-front/internal/slug"
-	"go-claude-front/internal/tasking"
 	"go-claude-front/web"
 )
 
@@ -34,12 +34,13 @@ func main() {
 		}
 	}
 
-	// slug とタスク化は、Claude との連携ができるまで仮のものを使う。
+	// slug、タスク化、作業は、Claude との連携ができるまで仮のものを使う。
 	reqStore := docs.NewStore(cfg.RequestsDir, slug.Dummy{})
 	taskStore := docs.NewStore(cfg.TasksDir, slug.Dummy{})
-	runner := tasking.NewRunner(context.Background(), reqStore, taskStore, tasking.Dummy{Delay: 5 * time.Second})
+	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
+		pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second})
 	if err := runner.Resume(); err != nil {
-		log.Fatalf("resume tasking: %v", err)
+		log.Fatalf("resume pipeline: %v", err)
 	}
 
 	mux := http.NewServeMux()
@@ -58,7 +59,7 @@ func main() {
 		}
 		// 追加した要望はすぐにタスク化を始める。応答はタスク化の終わりを待たない。
 		// 始められなくても要望は保存できているので、ログに残して未着手のまま返す。
-		if err := runner.Start(created.ID); err != nil {
+		if err := runner.StartRequest(created.ID); err != nil {
 			log.Printf("start tasking %s: %v", created.ID, err)
 		} else {
 			created.Status = docs.StatusTasking
@@ -77,10 +78,23 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, d)
 	})
-	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。
+	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。タスクは作られるとすぐに作業が始まる。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
-	mux.HandleFunc("DELETE /api/tasks/{id}", deleteHandler(taskStore))
+	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		task, err := taskStore.Get(id)
+		if err == nil {
+			err = taskStore.Delete(id)
+		}
+		if err != nil {
+			writeStoreError(w, "delete task", err)
+			return
+		}
+		// 残りのタスクがすべて完了していれば、要望を完了にする。
+		runner.CheckRequestDone(task.Request)
+		w.WriteHeader(http.StatusNoContent)
+	})
 
 	files := http.FileServerFS(staticFS)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

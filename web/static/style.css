@@ -27,6 +27,7 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .status { flex: none; font-size: 0.85rem; padding: 0.1rem 0.6rem; border-radius: 999px; background: #eee; color: #333; }
 .status-open { background: #e3edfc; color: #1f4f99; }
 .status-tasking { background: #fdf1d8; color: #7a5300; }
+.status-working { background: #fdf1d8; color: #7a5300; }
 .status-tasked { background: #e2f4e4; color: #23662d; }
 .status-done { background: #e6e6e6; color: #555; }
 

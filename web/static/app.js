@@ -1,9 +1,9 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", done: "完了" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", done: "完了" };
 
-// タスク化中の要望があるあいだ、一覧を読み直す間隔(ミリ秒)。
+// タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
 
 // 一覧の種類ごとの設定。要望は編集でき、タスクは編集できない。どちらも未着手なら削除できる。
@@ -67,11 +67,13 @@ function showError(el, message) {
 
 let pollTimer = null;
 
-// 要望とタスクの一覧を読み直す。タスク化中の要望があれば、終わるまで読み直し続ける。
+// 要望とタスクの一覧を読み直す。タスク化中の要望か作業中のタスクがあれば、終わるまで読み直し続ける。
 async function loadAll() {
   clearTimeout(pollTimer);
   await Promise.all(Object.values(KINDS).map(loadList));
-  if (KINDS.request.items.some((r) => r.status === "tasking")) {
+  const busy = KINDS.request.items.some((r) => r.status === "tasking") ||
+    KINDS.task.items.some((t) => t.status === "working");
+  if (busy) {
     pollTimer = setTimeout(loadAll, POLL_INTERVAL);
   }
 }
