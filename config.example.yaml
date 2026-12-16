@@ -9,3 +9,23 @@ requests_dir: data/requests
 # 要望から作ったタスクの文書を置くフォルダ。
 # 例: ワークスペースの .flow/tasks を使うなら ../.flow/tasks
 tasks_dir: data/tasks
+
+# 対象リポジトリを並べて置いているフォルダ。この直下のフォルダ1つがリポジトリ1つになる。
+workspace_dir: ..
+
+# claude コマンド(Claude Code)の呼び出し。つながるかは make claude-check で確かめられる。
+claude:
+  # true にすると Claude を呼ぶ。false なら仮の実装で動く。
+  enabled: false
+  # コマンドの名前かパス。
+  command: claude
+  # 1回の呼び出しを待つ時間の上限。
+  timeout: 10m
+  # 同時に動かす数の上限。
+  max_parallel: 2
+  # 使ったトークンを1回1行の JSON で追記するファイル。
+  usage_log: data/claude-usage.jsonl
+  # 処理ごとのモデル。
+  models:
+    # 要望の名前と slug を作る。
+    naming: haiku

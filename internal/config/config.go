@@ -7,8 +7,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"go-claude-front/internal/claude"
 )
 
 // DefaultPath は設定ファイルの既定の場所(作業フォルダから数える)。
@@ -24,22 +27,68 @@ type Config struct {
 	RequestsDir string
 	// TasksDir はタスクの文書を置くフォルダ(config.yaml の tasks_dir、既定 "data/tasks")。
 	TasksDir string
+	// WorkspaceDir は対象リポジトリを並べて置いているフォルダ(config.yaml の workspace_dir、既定 "..")。
+	WorkspaceDir string
+	Claude       Claude
+}
+
+// Claude は claude コマンドの呼び出しの設定(config.yaml の claude)。
+type Claude struct {
+	// Enabled が false なら、Claude を呼ばずに仮の実装で動かす。
+	Enabled bool
+	// Command は claude コマンドの名前かパス。
+	Command string
+	// Timeout は1回の呼び出しを待つ時間の上限。
+	Timeout time.Duration
+	// MaxParallel は同時に動かす数の上限。
+	MaxParallel int
+	// UsageLog は使用量を追記するファイル。
+	UsageLog string
+	Models   Models
+}
+
+// Models は処理ごとに使うモデル。
+type Models struct {
+	// Naming は要望の名前と slug を作るモデル。
+	Naming string `yaml:"naming"`
+}
+
+// Options は claude.New に渡す設定を返す。
+func (c Claude) Options() claude.Options {
+	return claude.Options{Command: c.Command, Timeout: c.Timeout, MaxParallel: c.MaxParallel, UsageLog: c.UsageLog}
 }
 
 // file は config.yaml の中身。書かれていない項目は既定値を使う。
 type file struct {
 	// 相対パスは config.yaml のあるフォルダから数える。
-	RequestsDir string `yaml:"requests_dir"`
-	TasksDir    string `yaml:"tasks_dir"`
+	RequestsDir  string `yaml:"requests_dir"`
+	TasksDir     string `yaml:"tasks_dir"`
+	WorkspaceDir string `yaml:"workspace_dir"`
+	Claude       struct {
+		Enabled     bool   `yaml:"enabled"`
+		Command     string `yaml:"command"`
+		Timeout     string `yaml:"timeout"`
+		MaxParallel int    `yaml:"max_parallel"`
+		UsageLog    string `yaml:"usage_log"`
+		Models      Models `yaml:"models"`
+	} `yaml:"claude"`
 }
 
 // Load は path の設定ファイルと環境変数から設定を読む。設定ファイルが無ければすべて既定値にする。
 func Load(path string) (Config, error) {
 	cfg := Config{
-		Addr:        getEnv("CLAUDE_FRONT_ADDR", ":8080"),
-		DevMode:     os.Getenv("DEV_MODE") == "1",
-		RequestsDir: filepath.Join("data", "requests"),
-		TasksDir:    filepath.Join("data", "tasks"),
+		Addr:         getEnv("CLAUDE_FRONT_ADDR", ":8080"),
+		DevMode:      os.Getenv("DEV_MODE") == "1",
+		RequestsDir:  filepath.Join("data", "requests"),
+		TasksDir:     filepath.Join("data", "tasks"),
+		WorkspaceDir: "..",
+		Claude: Claude{
+			Command:     "claude",
+			Timeout:     10 * time.Minute,
+			MaxParallel: 2,
+			UsageLog:    filepath.Join("data", "claude-usage.jsonl"),
+			Models:      Models{Naming: "haiku"},
+		},
 	}
 
 	data, err := os.ReadFile(path)
@@ -58,6 +107,32 @@ func Load(path string) (Config, error) {
 	}
 	if f.TasksDir != "" {
 		cfg.TasksDir = resolve(filepath.Dir(path), f.TasksDir)
+	}
+	if f.WorkspaceDir != "" {
+		cfg.WorkspaceDir = resolve(filepath.Dir(path), f.WorkspaceDir)
+	}
+	cfg.Claude.Enabled = f.Claude.Enabled
+	if f.Claude.Command != "" {
+		cfg.Claude.Command = f.Claude.Command
+	}
+	if f.Claude.Timeout != "" {
+		d, err := time.ParseDuration(f.Claude.Timeout)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("%s: claude.timeout %q は 10m や 90s のように書いてください", path, f.Claude.Timeout)
+		}
+		cfg.Claude.Timeout = d
+	}
+	if f.Claude.MaxParallel < 0 {
+		return Config{}, fmt.Errorf("%s: claude.max_parallel は1以上にしてください", path)
+	}
+	if f.Claude.MaxParallel > 0 {
+		cfg.Claude.MaxParallel = f.Claude.MaxParallel
+	}
+	if f.Claude.UsageLog != "" {
+		cfg.Claude.UsageLog = resolve(filepath.Dir(path), f.Claude.UsageLog)
+	}
+	if f.Claude.Models.Naming != "" {
+		cfg.Claude.Models.Naming = f.Claude.Models.Naming
 	}
 	return cfg, nil
 }

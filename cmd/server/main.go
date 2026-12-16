@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"go-claude-front/internal/claude"
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/pipeline"
@@ -34,6 +35,15 @@ func main() {
 		if err != nil {
 			log.Fatalf("static files: %v", err)
 		}
+	}
+
+	// Claude を使う設定なら、コマンドが無いことに起動した時点で気づけるようにする。
+	// TODO: まだどの処理も Claude を呼ばない。命名から順に、下の仮の実装と差し替える。
+	if cfg.Claude.Enabled {
+		if _, err := claude.New(cfg.Claude.Options()); err != nil {
+			log.Fatal(err)
+		}
+		log.Print("claude: 有効ですが、まだどの処理も Claude を呼びません")
 	}
 
 	// slug、名前、対象リポジトリ、タスク化、依存関係、作業は、Claude との連携ができるまで仮のものを使う。
