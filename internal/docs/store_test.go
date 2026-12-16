@@ -218,3 +218,34 @@ func TestRepos(t *testing.T) {
 		t.Fatalf("after clear = %s", data)
 	}
 }
+
+func TestFail(t *testing.T) {
+	s := NewStore(t.TempDir())
+	it, _ := s.Add("要望", "test-slug", "本文")
+	if err := s.Fail(it.ID, StatusTasking, "x"); !errors.Is(err, ErrStatusChanged) {
+		t.Fatalf("Fail from wrong status err = %v", err)
+	}
+	if err := s.Fail(it.ID, StatusOpen, "理由: 1行目\n---\n3行目"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Get(it.ID); d.Status != StatusFailed || d.Error != "理由: 1行目 --- 3行目" || d.Body != "本文" {
+		t.Fatalf("after fail = %+v", d)
+	}
+	// 失敗した文書は編集できる。編集しただけでは失敗のまま。
+	if _, err := s.Update(it.ID, "要望", "直した本文"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Get(it.ID); d.Status != StatusFailed || d.Error == "" {
+		t.Fatalf("after update = %+v", d)
+	}
+	if err := s.SetStatus(it.ID, StatusFailed, StatusTasking); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := s.Get(it.ID); d.Error != "" {
+		t.Fatalf("after restart = %+v", d)
+	}
+	s.Fail(it.ID, StatusTasking, "x")
+	if err := s.Delete(it.ID); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -9,6 +9,8 @@
 //
 // タスク化や作業の途中で利用者の判断が要るときは、質問を文書に記録して asking にする。
 // すべての質問に回答されたら tasking・working に戻し、回答の入った文書で処理をやり直す。
+//
+// タスク化や作業に失敗したら、理由を記録して failed にする。利用者がやり直すまで、再生モードでも始めない。
 package pipeline
 
 import (
@@ -238,32 +240,35 @@ func (r *Runner) Schedule() {
 
 // updateDepends は added のタスクが増えたことを Planner に伝え、返ってきた依存先を記録する。
 // 作業を始めたタスクの依存先は書き換えない。
-func (r *Runner) updateDepends(added []string) {
+func (r *Runner) updateDepends(added []string) error {
 	if len(added) == 0 {
-		return
+		return nil
 	}
 	list, err := r.tasks.List()
 	if err != nil {
-		log.Printf("plan depends: %v", err)
-		return
+		return fmt.Errorf("依存関係を決められませんでした: %w", err)
 	}
 	plan, err := r.p.Plan(r.ctx, list, added)
 	if err != nil {
-		log.Printf("plan depends: %v", err)
-		return
+		return fmt.Errorf("依存関係を決められませんでした: %w", err)
 	}
 	for id, deps := range plan {
 		if err := r.tasks.SetDepends(id, deps); err != nil && !errors.Is(err, docs.ErrNotOpen) {
-			log.Printf("set depends %s: %v", id, err)
+			return fmt.Errorf("依存関係を記録できませんでした: %w", err)
 		}
 	}
+	return nil
 }
 
-// StartRequest は未着手の要望 id を tasking にしてからタスク化を始める。
+// StartRequest は未着手か失敗した要望 id を tasking にしてからタスク化を始める。
 // tasking にするところまでは済ませてから戻り、タスク化そのものの終わりは待たない。
 // 戻ったあとに要望を読めば、必ず tasking 以降の状態になっている。
 func (r *Runner) StartRequest(id string) error {
-	if err := r.requests.SetStatus(id, docs.StatusOpen, docs.StatusTasking); err != nil {
+	err := r.requests.SetStatus(id, docs.StatusOpen, docs.StatusTasking)
+	if errors.Is(err, docs.ErrStatusChanged) {
+		err = r.requests.SetStatus(id, docs.StatusFailed, docs.StatusTasking)
+	}
+	if err != nil {
 		return err
 	}
 	// 前のタスク化が失敗したあとに本文が編集されていることがあるので、対象リポジトリを決め直させる。
@@ -277,6 +282,16 @@ func (r *Runner) StartRequest(id string) error {
 // StartTask は未着手のタスク id を working にしてから作業を始める。StartRequest と同じく、作業の終わりは待たない。
 func (r *Runner) StartTask(id string) error {
 	if err := r.tasks.SetStatus(id, docs.StatusOpen, docs.StatusWorking); err != nil {
+		return err
+	}
+	r.goRun(id, r.runTask)
+	return nil
+}
+
+// RetryTask は失敗したタスク id の作業をやり直す。
+// 利用者が1件を選んで始めるので、一時停止モードでも始める。依存先は、失敗する前に始めたときに完了している。
+func (r *Runner) RetryTask(id string) error {
+	if err := r.tasks.SetStatus(id, docs.StatusFailed, docs.StatusWorking); err != nil {
 		return err
 	}
 	r.goRun(id, r.runTask)
@@ -385,7 +400,7 @@ func (r *Runner) goRun(id string, run func(string)) {
 }
 
 // runRequest は tasking の要望 id の対象リポジトリを決め、要望をタスクに分け、依存関係を決めてから要望を tasked にする。
-// タスク化に失敗したら要望を open に戻し、編集・削除できるようにする。
+// 途中で失敗したら、作りかけのタスクを消して要望を failed にする。やり直すときは最初から分け直す。
 func (r *Runner) runRequest(id string) {
 	taskIDs, questions, err := r.breakdown(id)
 	if err == nil && len(questions) > 0 {
@@ -395,17 +410,24 @@ func (r *Runner) runRequest(id string) {
 			return
 		}
 	}
+	if err == nil {
+		err = r.updateDepends(taskIDs)
+	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if r.ctx.Err() != nil {
 			return // 終了のための中断。tasking のまま残し、次の起動で続ける
 		}
 		log.Printf("tasking %s: %v", id, err)
-		if err := r.requests.SetStatus(id, docs.StatusTasking, docs.StatusOpen); err != nil {
-			log.Printf("tasking %s: revert to open: %v", id, err)
+		for _, t := range taskIDs {
+			if err := r.tasks.Delete(t); err != nil {
+				log.Printf("tasking %s: delete task %s: %v", id, t, err)
+			}
+		}
+		if err := r.requests.Fail(id, docs.StatusTasking, err.Error()); err != nil {
+			log.Printf("tasking %s: mark as failed: %v", id, err)
 		}
 		return
 	}
-	r.updateDepends(taskIDs)
 	// 再生モードなら、始められるタスクを working にしてから要望を tasked にする。逆の順だと、画面が
 	// 「要望は tasked、タスクは open」の間を読んだときに、進行中のものが無いと見て読み直しをやめてしまう。
 	r.Schedule()
@@ -419,12 +441,13 @@ func (r *Runner) runRequest(id string) {
 
 // breakdown は要望 id の対象リポジトリを記録し、要望をタスクに分けて保存し、作ったタスクの ID を返す。
 // Breakdowner が質問を返したら、タスクは作らずに質問を返す。
+// タスクの保存に失敗したら、それまでに作ったタスクの ID をエラーと一緒に返す。
 func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さない。
 	// 依存関係を決める前に止まっていた場合に備えて、依存先の無い未着手のタスクを増えたものとして返す。
 	existing, err := r.tasks.List()
 	if err != nil {
-		return nil, nil, fmt.Errorf("list tasks: %w", err)
+		return nil, nil, fmt.Errorf("タスクの一覧を読めませんでした: %w", err)
 	}
 	var ids []string
 	found := false
@@ -442,22 +465,22 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 
 	req, err := r.requests.Get(id)
 	if err != nil {
-		return nil, nil, fmt.Errorf("get request: %w", err)
+		return nil, nil, fmt.Errorf("要望を読めませんでした: %w", err)
 	}
 	// 質問への回答のあとや、途中で止まったあとの再開では、記録済みの対象リポジトリをそのまま使う。
 	if len(req.Repos) == 0 {
 		repos, err := r.s.SelectRepos(r.ctx, req)
 		if err != nil {
-			return nil, nil, fmt.Errorf("select repos: %w", err)
+			return nil, nil, fmt.Errorf("対象リポジトリを決められませんでした: %w", err)
 		}
 		if err := r.requests.SetRepos(id, repos); err != nil {
-			return nil, nil, fmt.Errorf("set repos: %w", err)
+			return nil, nil, fmt.Errorf("対象リポジトリを記録できませんでした: %w", err)
 		}
 		req.Repos = repos
 	}
 	drafts, questions, err := r.b.Breakdown(r.ctx, req)
 	if err != nil {
-		return nil, nil, fmt.Errorf("breakdown: %w", err)
+		return nil, nil, fmt.Errorf("タスクに分けられませんでした: %w", err)
 	}
 	if len(questions) > 0 {
 		return nil, questions, nil
@@ -469,7 +492,7 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 		}
 		t, err := r.tasks.Add(d.Title, d.Slug, d.Body, fields...)
 		if err != nil {
-			return nil, nil, fmt.Errorf("add task: %w", err)
+			return ids, nil, fmt.Errorf("タスクを保存できませんでした: %w", err)
 		}
 		ids = append(ids, t.ID)
 	}
@@ -477,7 +500,7 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 }
 
 // runTask は working のタスク id の作業をして done にし、要望の完了を確かめる。
-// Worker が質問を返したら記録して asking にする。作業に失敗したらタスクを open に戻す。
+// Worker が質問を返したら記録して asking にする。作業に失敗したらタスクを failed にする。
 func (r *Runner) runTask(id string) {
 	task, err := r.tasks.Get(id)
 	var questions []docs.Question
@@ -492,12 +515,12 @@ func (r *Runner) runTask(id string) {
 		}
 	}
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if r.ctx.Err() != nil {
 			return // 終了のための中断。working のまま残し、次の起動で続ける
 		}
 		log.Printf("working %s: %v", id, err)
-		if err := r.tasks.SetStatus(id, docs.StatusWorking, docs.StatusOpen); err != nil {
-			log.Printf("working %s: revert to open: %v", id, err)
+		if err := r.tasks.Fail(id, docs.StatusWorking, err.Error()); err != nil {
+			log.Printf("working %s: mark as failed: %v", id, err)
 		}
 		return
 	}

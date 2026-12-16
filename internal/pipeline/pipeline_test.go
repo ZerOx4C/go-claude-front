@@ -154,8 +154,8 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 		t.Fatalf("tasks = %+v", list)
 	}
 	for _, it := range list {
-		if it.Status != docs.StatusOpen {
-			t.Fatalf("failed task status = %q", it.Status)
+		if it.Status != docs.StatusFailed || it.Error != "boom" {
+			t.Fatalf("failed task = %+v", it)
 		}
 	}
 	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasked {
@@ -163,7 +163,7 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 	}
 
 	// 1件を完了にしても要望は tasked のまま。残りを消すと done になる。
-	e.tasks.SetStatus(list[0].ID, docs.StatusOpen, docs.StatusDone)
+	e.tasks.SetStatus(list[0].ID, docs.StatusFailed, docs.StatusDone)
 	e.r.CheckRequestDone(req.ID)
 	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasked {
 		t.Fatalf("request status after 1 done = %q", s)
@@ -177,18 +177,86 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 	}
 }
 
-func TestBreakdownFailureRevertsToOpen(t *testing.T) {
+func TestBreakdownFailure(t *testing.T) {
 	e := setup(t, failingBreakdowner{}, quickWorker{})
 	req, _ := e.reqs.Add("要望B", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
-	if s := e.status(t, e.reqs, req.ID); s != docs.StatusOpen {
-		t.Fatalf("status = %q", s)
+	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusFailed || d.Error != "タスクに分けられませんでした: boom" {
+		t.Fatalf("request = %+v", d)
 	}
 	if list, _ := e.tasks.List(); len(list) != 0 {
 		t.Fatalf("tasks = %+v", list)
+	}
+
+	// 失敗した要望はやり直せる。成功したら理由は消える。
+	e.r.b = quickBreakdowner{}
+	if err := e.r.StartRequest(req.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 2)
+	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusDone || d.Error != "" {
+		t.Fatalf("request after retry = %+v", d)
+	}
+}
+
+// badSlug は2件目の slug がファイル名に使えない案を返す Breakdowner。
+type badSlug struct{}
+
+func (badSlug) Breakdown(context.Context, docs.Detail) ([]Draft, []docs.Question, error) {
+	return []Draft{{Title: "1", Slug: "ok"}, {Title: "2", Slug: "日本語"}}, nil, nil
+}
+
+type failingPlanner struct{}
+
+func (failingPlanner) Plan(context.Context, []docs.Item, []string) (map[string][]string, error) {
+	return nil, errors.New("boom")
+}
+
+// タスクを作りかけて失敗したら、作りかけのタスクを残さない。
+func TestFailureDiscardsTasks(t *testing.T) {
+	for name, e := range map[string]env{
+		"保存の失敗":   setupWith(t, badSlug{}, quickWorker{}, noDepends{}),
+		"依存関係の失敗": setupWith(t, twoTasks{}, quickWorker{}, failingPlanner{}),
+	} {
+		req, _ := e.reqs.Add("要望", "test-slug", "")
+		if err := e.r.StartRequest(req.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.wait(t, 1)
+		if s := e.status(t, e.reqs, req.ID); s != docs.StatusFailed {
+			t.Errorf("%s: status = %q", name, s)
+		}
+		if list, _ := e.tasks.List(); len(list) != 0 {
+			t.Errorf("%s: tasks = %+v", name, list)
+		}
+	}
+}
+
+func TestRetryTask(t *testing.T) {
+	e := setup(t, quickBreakdowner{}, failingWorker{})
+	task, _ := e.tasks.Add("タスク", "test-slug", "")
+	if err := e.r.RetryTask(task.ID); !errors.Is(err, docs.ErrStatusChanged) {
+		t.Fatalf("RetryTask on open task err = %v", err)
+	}
+	e.r.Schedule()
+	e.wait(t, 1)
+	// 失敗したタスクは、再生モードでも自動では始めない。
+	e.r.Schedule()
+	if s := e.status(t, e.tasks, task.ID); s != docs.StatusFailed {
+		t.Fatalf("status after schedule = %q", s)
+	}
+	// やり直しは一時停止モードでもできる。
+	e.r.SetPlaying(false)
+	e.r.w = quickWorker{}
+	if err := e.r.RetryTask(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if d, _ := e.tasks.Get(task.ID); d.Status != docs.StatusDone || d.Error != "" {
+		t.Fatalf("task after retry = %+v", d)
 	}
 }
 
@@ -327,7 +395,7 @@ func (failingSelector) SelectRepos(context.Context, docs.Detail) ([]string, erro
 	return nil, errors.New("boom")
 }
 
-func TestSelectReposFailureRevertsToOpen(t *testing.T) {
+func TestSelectReposFailure(t *testing.T) {
 	e := setup(t, quickBreakdowner{}, quickWorker{})
 	e.r.s = failingSelector{}
 	req, _ := e.reqs.Add("要望", "test-slug", "")
@@ -335,7 +403,7 @@ func TestSelectReposFailureRevertsToOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
-	if s := e.status(t, e.reqs, req.ID); s != docs.StatusOpen {
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusFailed {
 		t.Fatalf("status = %q", s)
 	}
 	if list, _ := e.tasks.List(); len(list) != 0 {

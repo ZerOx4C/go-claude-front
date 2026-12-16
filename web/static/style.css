@@ -2,7 +2,7 @@
 [hidden] { display: none !important; }
 /* ボタンや見出しなどの UI の文字は選択させない。文書の内容と入力欄だけ選択できる。 */
 body { user-select: none; }
-input, textarea, .detail-body { user-select: text; }
+input, textarea, .detail-body, .detail-failure { user-select: text; }
 body { font-family: sans-serif; margin: 0 auto; padding: 1rem; max-width: 48rem; }
 h1 { font-size: 1.4rem; }
 h2 { font-size: 1.1rem; margin: 0; }
@@ -57,6 +57,7 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .status-tasking { background: #fdf1d8; color: #7a5300; }
 .status-working { background: #fdf1d8; color: #7a5300; }
 .status-asking { background: #fbe3ef; color: #8a1650; font-weight: bold; }
+.status-failed { background: #fbdcdc; color: #9b1c1c; font-weight: bold; }
 .status-tasked { background: #e2f4e4; color: #23662d; }
 .status-done { background: #e6e6e6; color: #555; }
 
@@ -67,6 +68,7 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .page-inner { display: flex; flex-direction: column; gap: 0.75rem; }
 .page-inner label { display: flex; flex-direction: column; gap: 0.25rem; }
 .page-inner .error { padding: 0; }
+.detail-failure { margin: 0; overflow-wrap: anywhere; }
 .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 .actions .spacer { flex: 1; }
 

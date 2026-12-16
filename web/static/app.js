@@ -1,7 +1,7 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗" };
 
 // タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
@@ -13,10 +13,10 @@ const FILTER_PRESETS = [
   { label: "完了", has: (status) => status === "done" },
 ];
 
-// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手なら削除できる。
+// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手か失敗なら削除できる。
 const KINDS = {
-  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "tasked", "done"] },
-  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["open", "working", "asking", "done"] },
+  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "tasked", "done"] },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["open", "working", "asking", "failed", "done"] },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -34,6 +34,11 @@ async function api(url, options) {
   const res = await fetch(url, options);
   if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
   return res.status === 204 ? null : res.json();
+}
+
+// 編集・削除できる状態なら true を返す。
+function isEditable(status) {
+  return status === "open" || status === "failed";
 }
 
 function docURL(kind, id) {
@@ -226,12 +231,13 @@ class DetailView {
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
-      edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
+      failure: $("detail-failure"), start: $("detail-start"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
+    this.el.start.addEventListener("click", () => this.start());
     this.el.questions.addEventListener("submit", (e) => {
       e.preventDefault();
       this.answer();
@@ -254,6 +260,8 @@ class DetailView {
     el.body.hidden = true;
     el.questions.hidden = true;
     el.links.hidden = true;
+    el.failure.hidden = true;
+    el.start.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
     showError(el.error, message);
@@ -279,10 +287,16 @@ class DetailView {
     el.error.hidden = true;
     this.renderLinks();
     this.renderQuestions();
-    // 編集と削除は未着手のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
-    const open = d.status === "open";
-    el.edit.hidden = !(open && this.kind.editable);
-    el.del.hidden = !open;
+    el.failure.hidden = !d.error;
+    el.failure.textContent = "失敗した理由: " + d.error;
+    // 編集と削除は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
+    const editable = isEditable(d.status);
+    el.edit.hidden = !(editable && this.kind.editable);
+    el.del.hidden = !editable;
+    // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
+    const failed = d.status === "failed";
+    el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
+    el.start.textContent = failed ? "やり直す" : "タスク化を始める";
   }
 
   // 状態の下に、関係する文書へのリンクと対象リポジトリの名前を見出しごとに並べる。
@@ -354,6 +368,19 @@ class DetailView {
       showError(this.el.answerError, "回答できませんでした: " + err.message);
     } finally {
       this.el.answerButton.disabled = false;
+    }
+  }
+
+  async start() {
+    this.el.start.disabled = true;
+    try {
+      this.detail = await api(docURL(this.kind, this.detail.id) + "/start", { method: "POST" });
+      this.render();
+      await loadAll();
+    } catch (e) {
+      showError(this.el.error, "始められませんでした: " + e.message);
+    } finally {
+      this.el.start.disabled = false;
     }
   }
 
@@ -484,9 +511,9 @@ async function showForm(id) {
     try {
       const request = await api(docURL(KINDS.request, id));
       bodyInput.value = request.body;
-      if (request.status !== "open") {
+      if (!isEditable(request.status)) {
         submitButton.disabled = true;
-        showError(formError, "未着手の要望だけ編集できます。");
+        showError(formError, "未着手か失敗した要望だけ編集できます。");
       }
     } catch (e) {
       submitButton.disabled = true;

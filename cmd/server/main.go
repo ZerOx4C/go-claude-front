@@ -76,7 +76,7 @@ func main() {
 			return
 		}
 		// 追加した要望はすぐにタスク化を始める。応答はタスク化の終わりを待たない。
-		// 始められなくても要望は保存できているので、ログに残して未着手のまま返す。
+		// 始められなくても要望は保存できているので、ログに残して未着手のまま返す。要望のページから始め直せる。
 		if err := runner.StartRequest(created.ID); err != nil {
 			log.Printf("start tasking %s: %v", created.ID, err)
 		} else {
@@ -91,7 +91,7 @@ func main() {
 			return
 		}
 		current, err := reqStore.Get(id)
-		if err == nil && current.Status != docs.StatusOpen {
+		if err == nil && !current.Editable() {
 			err = docs.ErrNotOpen
 		}
 		if err != nil {
@@ -118,6 +118,9 @@ func main() {
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
 	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, runner.AnswerRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, runner.AnswerTask))
+	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
+	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, runner.StartRequest))
+	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, runner.RetryTask))
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
 	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +135,7 @@ func main() {
 		runner.SetPlaying(in.Playing)
 		writeJSON(w, http.StatusOK, runnerState{Playing: runner.Playing()})
 	})
-	// タスクは見るのと、未着手のものを消すのだけ。編集はできない。
+	// タスクは見るのと、未着手か失敗したものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -221,6 +224,28 @@ func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error
 	}
 }
 
+// startHandler は start で処理を始め、始めたあとの文書を返す。
+func startHandler(s *docs.Store, start func(string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		err := start(id)
+		if errors.Is(err, docs.ErrStatusChanged) {
+			http.Error(w, "この状態からは始められません", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			writeStoreError(w, "start", err)
+			return
+		}
+		d, err := s.Get(id)
+		if err != nil {
+			writeStoreError(w, "get", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, d)
+	}
+}
+
 // runnerState はタスクを始めるかどうかのモード。
 type runnerState struct {
 	Playing bool `json:"playing"`
@@ -251,7 +276,7 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 	case errors.Is(err, docs.ErrNotAsking), errors.Is(err, docs.ErrStatusChanged):
 		http.Error(w, "質問中ではありません", http.StatusConflict)
 	case errors.Is(err, docs.ErrNotOpen):
-		http.Error(w, "未着手のものだけを編集・削除できます", http.StatusConflict)
+		http.Error(w, "未着手か失敗したものだけを編集・削除できます", http.StatusConflict)
 	default:
 		log.Printf("%s: %v", op, err)
 		http.Error(w, "サーバーでエラーが起きました", http.StatusInternalServerError)

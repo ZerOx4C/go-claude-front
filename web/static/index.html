@@ -43,7 +43,7 @@
 <main id="page-request-form" class="page" hidden>
   <form id="request-form" class="page-inner">
     <h2 id="request-form-heading">要望を追加</h2>
-    <textarea id="request-body" name="body" rows="14" aria-label="内容" placeholder="要望の内容を書いてください。1行目が名前になります。"></textarea>
+    <textarea id="request-body" name="body" rows="14" aria-label="内容" placeholder="要望の内容を書いてください。名前は内容から付けます。"></textarea>
     <p id="request-form-error" class="error" hidden></p>
     <div class="actions">
       <a id="request-cancel" href="#/" class="button">キャンセル</a>
@@ -64,6 +64,7 @@
 <template id="detail-template">
   <h2 class="detail-title"></h2>
   <p class="detail-meta"><span class="detail-status status"></span> <span class="detail-created"></span></p>
+  <p class="detail-failure error" hidden></p>
   <div class="detail-links" hidden></div>
   <div class="detail-body"></div>
   <form class="questions" hidden>
@@ -79,6 +80,7 @@
     <button class="detail-delete danger" type="button">削除</button>
     <span class="spacer"></span>
     <button class="detail-edit" type="button">編集</button>
+    <button class="detail-start primary" type="button"></button>
     <a class="detail-close button" href="#/">一覧へ戻る</a>
   </div>
 </template>

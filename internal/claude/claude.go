@@ -129,6 +129,7 @@ func (c *Client) Run(ctx context.Context, req Request, out any) (Result, error) 
 }
 
 func (c *Client) exec(ctx context.Context, req Request) (response, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.command, args(req)...)
@@ -142,6 +143,9 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
+		if parent.Err() == nil {
+			return response{}, timeoutError{c.timeout}
+		}
 		return response{}, fmt.Errorf("claude: %w", ctx.Err())
 	}
 	// API のエラーなどでは、終了コードが 0 以外でも理由の入った JSON が出る。
@@ -161,6 +165,15 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 	}
 	return resp, nil
 }
+
+// timeoutError は時間切れのエラー。画面にそのまま出せるよう、context のエラーの文は入れない。
+type timeoutError struct{ limit time.Duration }
+
+func (e timeoutError) Error() string {
+	return fmt.Sprintf("claude: %v 待っても終わらなかったので止めました", e.limit)
+}
+
+func (timeoutError) Unwrap() error { return context.DeadlineExceeded }
 
 // args は claude に渡す引数を返す。
 func args(req Request) []string {
