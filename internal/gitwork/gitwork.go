@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"go-claude-front/internal/hidden"
 )
 
 // ErrMainMoved は、取り込もうとしたコミットに main の最新のコミットが入っていないときのエラー。
@@ -111,6 +113,8 @@ func (t Tree) Rebase(ctx context.Context) error {
 	if err == nil {
 		return nil
 	}
+	// ここで終了することになっても、rebase の途中のまま残さない。
+	ctx = context.WithoutCancel(ctx)
 	files, _ := git(ctx, t.Dir, "diff", "--name-only", "--diff-filter=U")
 	git(ctx, t.Dir, "rebase", "--abort")
 	if files == "" {
@@ -170,16 +174,18 @@ func exists(ctx context.Context, repo, branch string) bool {
 }
 
 // git は dir で git を動かし、標準出力を末尾の空白を除いて返す。
+// ctx が終わっていれば始めない。始めた git は、リポジトリを書きかけのまま残さないよう、ctx が終わっても最後まで動かす。
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.quotepath=false", "-c", "core.longpaths=true"}, args...)...)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.quotepath=false", "-c", "core.longpaths=true"}, args...)...)
 	// 入力を待って止まらないようにする。
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	hidden.Console(cmd)
 	var stdout, stderr strings.Builder
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimRight(stdout.String(), "\r\n "), nil

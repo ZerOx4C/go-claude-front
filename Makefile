@@ -6,15 +6,23 @@ GOEXE := $(shell go env GOEXE)
 # 引数なしのmakeで開発サーバーが起動しないよう、ターゲットの一覧を出す。
 .DEFAULT_GOAL := help
 
-.PHONY: run build claude-check help
+.PHONY: run run-browser build build-dev claude-check help
 
-# 開発起動。go runは実行のたびにバイナリのパスが変わりWindowsファイアウォールの許可を何度も求められるため、固定パスへビルドしてから実行する。
+# 開発起動。
 # DEV_MODE=1 で画面ファイルをディスクから配信し、HTML/JSの変更をビルドし直さずに反映する。
-run: build ## 開発起動(DEV_MODE=1、:8085)
-	DEV_MODE=1 CLAUDE_FRONT_ADDR=:8085 ./bin/go-claude-front$(GOEXE)
+run: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウで開く
+	DEV_MODE=1 CLAUDE_FRONT_ADDR=127.0.0.1:8085 ./bin/go-claude-front-dev$(GOEXE)
 
+run-browser: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウを開かず、ブラウザから使う
+	DEV_MODE=1 CLAUDE_FRONT_ADDR=127.0.0.1:8085 ./bin/go-claude-front-dev$(GOEXE) -browser
+
+# Windowsでは、起動したときに黒い画面が出ないようにする。ログは data/go-claude-front.log で見る。
 build: ## bin/ へビルドする
-	go build -o bin/go-claude-front$(GOEXE) ./cmd/server
+	go build $(if $(GOEXE),-ldflags "-H windowsgui") -o bin/go-claude-front$(GOEXE) ./cmd/server
+
+# ログを端末で見られるよう、普通のコンソールのアプリとしてビルドする。
+build-dev:
+	go build -o bin/go-claude-front-dev$(GOEXE) ./cmd/server
 
 claude-check: ## Claude を1回だけ小さく呼び、つながるかと使用量を確かめる
 	go run ./cmd/claude-check

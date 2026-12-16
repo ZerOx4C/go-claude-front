@@ -449,3 +449,35 @@ func TestMissingDependencyCountsAsDone(t *testing.T) {
 		t.Fatalf("status = %q", s)
 	}
 }
+
+// 終了するときは、処理中のものを数えて確認に使い、中断したあと止まるまで待つ。
+func TestActiveAndWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	requests, tasks := docs.NewStore(t.TempDir()), docs.NewStore(t.TempDir())
+	r := NewRunner(ctx, requests, tasks, quickPlanner{Delay: time.Hour}, quickWorker{})
+	if n := r.Active(); n != 0 {
+		t.Fatalf("Active before start = %d", n)
+	}
+	d, err := requests.Add("要望", "test-slug", "本文")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.StartRequest(d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.Active(); n != 1 {
+		t.Fatalf("Active while tasking = %d", n)
+	}
+	cancel()
+	wait, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	r.Wait(wait)
+	if n := r.Active(); n != 0 {
+		t.Fatalf("Active after Wait = %d", n)
+	}
+	// 次に起動したときに続けられるよう、tasking のまま残す。
+	if got, err := requests.Get(d.ID); err != nil || got.Status != docs.StatusTasking {
+		t.Fatalf("status = %v, %v", got.Status, err)
+	}
+}

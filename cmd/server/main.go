@@ -1,14 +1,23 @@
+// go-claude-front の本体。画面を専用のウィンドウで開き、閉じられたら終わる。
+// -browser を付けるとウィンドウを開かず、ブラウザから使うサーバーとして動く。
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
+	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"go-claude-front/internal/claude"
@@ -17,15 +26,104 @@ import (
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
 	"go-claude-front/internal/tasking"
+	"go-claude-front/internal/window"
 	"go-claude-front/internal/working"
 	"go-claude-front/web"
 )
 
+const appName = "go-claude-front"
+
+// ウィンドウで動かすときのログと、WebView2 のキャッシュなどの置き場所。
+var (
+	logPath     = filepath.Join("data", appName+".log")
+	webViewPath = filepath.Join("data", "webview")
+)
+
 func main() {
+	browser := flag.Bool("browser", !window.Supported, "ウィンドウを開かず、ブラウザから使う")
+	flag.Parse()
+	enterConfigDir()
+	if *browser {
+		if err := run(serve); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	// 二重に動かすと同じタスクを2つのプロセスが進めてしまうので、開いているものを手前に出して終わる。
+	if window.Raise(appName) {
+		return
+	}
+	if err := logToFile(logPath); err != nil {
+		log.Printf("log file: %v", err)
+	}
+	if err := run(openWindow); err != nil {
+		log.Print(err)
+		window.Alert(appName, err.Error())
+		os.Exit(1)
+	}
+}
+
+// enterConfigDir は、作業フォルダに config.yaml が無ければ、実行ファイルのあるフォルダかその上の、
+// config.yaml のあるフォルダへ移る。エクスプローラーから bin の中の実行ファイルを開いても、同じ設定で動くようにする。
+func enterConfigDir() {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(exe)
+	for _, d := range []string{".", dir, filepath.Dir(dir)} {
+		if _, err := os.Stat(filepath.Join(d, config.DefaultPath)); err == nil {
+			if err := os.Chdir(d); err != nil {
+				log.Printf("config dir: %v", err)
+			}
+			return
+		}
+	}
+}
+
+// logToFile はログを path にも追記する。コンソールの無いビルドでは標準エラー出力に書けないので、ファイルを先にする。
+func logToFile(path string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	log.SetOutput(io.MultiWriter(f, os.Stderr))
+	return nil
+}
+
+// serve は ctx が終わるまで待つ。
+func serve(ctx context.Context, _ string, _ *pipeline.Runner) error {
+	<-ctx.Done()
+	return nil
+}
+
+// openWindow は url をウィンドウで開き、閉じられるか ctx が終わるまで待つ。
+func openWindow(ctx context.Context, url string, runner *pipeline.Runner) error {
+	data, err := filepath.Abs(webViewPath)
+	if err != nil {
+		return err
+	}
+	return window.Run(ctx, window.Options{Title: appName, URL: url, DataPath: data, ConfirmClose: func() string {
+		if n := runner.Active(); n > 0 {
+			return fmt.Sprintf("処理中の要望・タスクが%d件あります。中断して終了しますか？", n)
+		}
+		return ""
+	}})
+}
+
+// run はサーバーを始めて show を呼び、show が戻ったら処理中のものを中断してから戻る。
+// Ctrl+C などで終了を求められたら、show に渡す ctx を終わらせる。
+func run(show func(ctx context.Context, url string, runner *pipeline.Runner) error) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// 設定は作業フォルダの config.yaml から読む。無ければ既定値で動く。
 	cfg, err := config.Load(config.DefaultPath)
 	if err != nil {
-		log.Fatalf("config: %v", err)
+		return fmt.Errorf("config: %w", err)
 	}
 
 	var staticFS fs.FS
@@ -34,7 +132,7 @@ func main() {
 	} else {
 		staticFS, err = web.StaticFS()
 		if err != nil {
-			log.Fatalf("static files: %v", err)
+			return fmt.Errorf("static files: %w", err)
 		}
 	}
 
@@ -48,27 +146,36 @@ func main() {
 	if cfg.Claude.Enabled {
 		client, err := claude.New(cfg.Claude.Options())
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
 		planner = tasking.Planner{Runner: client, Model: cfg.Claude.Models.Tasking, Workspace: cfg.WorkspaceDir}
 
 		workClient, err := claude.New(cfg.Claude.WorkOptions())
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		m := cfg.Claude.Models
 		w, err := working.New(workClient, taskStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying}, cfg.WorkspaceDir, cfg.WorktreesDir)
 		if err != nil {
-			log.Fatal(err)
+			return err
 		}
 		worker = w
 		discard = func(task docs.Detail) { w.Discard(context.Background(), task) }
 	}
 
-	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore, planner, worker)
+	// 途中で止まった処理を続ける前に待ち受けを始め、すでに動いているものと同じタスクを進めないようにする。
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	defer ln.Close()
+
+	work, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	runner := pipeline.NewRunner(work, reqStore, taskStore, planner, worker)
 	if err := runner.Resume(); err != nil {
-		log.Fatalf("resume pipeline: %v", err)
+		return fmt.Errorf("resume pipeline: %w", err)
 	}
 
 	mux := http.NewServeMux()
@@ -190,10 +297,40 @@ func main() {
 		files.ServeHTTP(w, r)
 	}))
 
-	log.Printf("listening on %s (dev mode: %v, requests dir: %s, tasks dir: %s)", cfg.Addr, cfg.DevMode, cfg.RequestsDir, cfg.TasksDir)
-	if err := http.ListenAndServe(cfg.Addr, mux); err != nil {
-		log.Fatalf("server: %v", err)
+	url := localURL(ln.Addr())
+	log.Printf("listening on %s (dev mode: %v, requests dir: %s, tasks dir: %s)", url, cfg.DevMode, cfg.RequestsDir, cfg.TasksDir)
+	srv := &http.Server{Handler: mux}
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- srv.Serve(ln)
+		stop() // サーバーが止まったら画面も閉じる
+	}()
+	err = show(ctx, url, runner)
+	select {
+	case e := <-serveErr:
+		err = errors.Join(err, fmt.Errorf("server: %w", e))
+	default:
 	}
+
+	// 中断した要望とタスクは、次に起動したときに続きから進める。
+	cancelWork()
+	wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	runner.Wait(wait)
+	// 要望の名前を付けている途中なら、保存し終えるまで待つ。
+	if err := srv.Shutdown(wait); err != nil {
+		log.Printf("shutdown: %v", err)
+	}
+	return err
+}
+
+// localURL は、addr で待ち受けているサーバーをこの PC から開く URL を返す。
+func localURL(addr net.Addr) string {
+	host, port, _ := net.SplitHostPort(addr.String())
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/"
 }
 
 func listHandler(s *docs.Store) http.HandlerFunc {

@@ -22,6 +22,7 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go-claude-front/internal/docs"
@@ -75,6 +76,7 @@ type Runner struct {
 	p        Planner
 	w        Worker
 	done     func(id string) // テスト用。要望やタスク1件の処理が終わったら呼ぶ
+	active   atomic.Int64    // 処理中の要望とタスクの数
 
 	// mu は playing を守り、Schedule を1つずつ動かす。同じタスクを二重に始めないようにする。
 	mu      sync.Mutex
@@ -282,9 +284,21 @@ func (r *Runner) CheckRequestDone(requestID string) {
 	}
 }
 
+// Active は処理中の要望とタスクの数を返す。順番を待っているものも数える。
+func (r *Runner) Active() int { return int(r.active.Load()) }
+
+// Wait は処理中のものがなくなるまで待つ。ctx が終わったら待つのをやめる。
+// NewRunner に渡した ctx を終わらせたあと、子プロセスが止まるのを見届けてから終了するために使う。
+func (r *Runner) Wait(ctx context.Context) {
+	for r.Active() > 0 && sleep(ctx, 50*time.Millisecond) == nil {
+	}
+}
+
 func (r *Runner) goRun(id string, run func(string)) {
+	r.active.Add(1)
 	go func() {
 		defer r.done(id)
+		defer r.active.Add(-1)
 		run(id)
 	}()
 }

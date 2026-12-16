@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go-claude-front/internal/hidden"
 )
 
 // Request は1回の呼び出しの内容。
@@ -170,10 +172,13 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 	cmd := exec.CommandContext(ctx, c.command, args(req)...)
 	cmd.Dir = req.Dir
 	cmd.Env = c.env
+	hidden.Console(cmd)
 	if runtime.GOOS == "windows" {
 		// claude が動かしているコマンドも一緒に止める。
 		cmd.Cancel = func() error {
-			return exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+			kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+			hidden.Console(kill)
+			return kill.Run()
 		}
 	}
 	// 依頼文は長くなりうるので、コマンドラインの長さの上限に触れないよう標準入力で渡す。

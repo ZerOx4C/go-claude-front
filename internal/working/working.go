@@ -229,9 +229,10 @@ func (w *Worker) Discard(ctx context.Context, task docs.Detail) {
 }
 
 // cleanup は作業フォルダを消す。消せなくても作業は失敗にせず、ログに残す。
+// 終えたタスクを片付ける機会はほかに無いので、ctx が終わっていても消す。
 func (w *Worker) cleanup(ctx context.Context, tree gitwork.Tree) {
 	defer w.lock(tree.Repo)()
-	if err := tree.Remove(ctx); err != nil {
+	if err := tree.Remove(context.WithoutCancel(ctx)); err != nil {
 		log.Printf("working: remove %s: %v", tree.Dir, err)
 	}
 }

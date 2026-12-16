@@ -19,7 +19,7 @@ const DefaultPath = "config.yaml"
 
 // Config はアプリ全体の設定。
 type Config struct {
-	// Addr は待ち受けアドレス(環境変数 CLAUDE_FRONT_ADDR、既定 ":8080")。
+	// Addr は待ち受けアドレス(環境変数 CLAUDE_FRONT_ADDR、既定 "127.0.0.1:8080")。
 	Addr string
 	// DevMode が true のとき、画面ファイルを embed ではなくディスクから配信する(DEV_MODE=1)。
 	DevMode bool
@@ -98,7 +98,7 @@ type file struct {
 // Load は path の設定ファイルと環境変数から設定を読む。設定ファイルが無ければすべて既定値にする。
 func Load(path string) (Config, error) {
 	cfg := Config{
-		Addr:         getEnv("CLAUDE_FRONT_ADDR", ":8080"),
+		Addr:         getEnv("CLAUDE_FRONT_ADDR", "127.0.0.1:8080"),
 		DevMode:      os.Getenv("DEV_MODE") == "1",
 		RequestsDir:  filepath.Join("data", "requests"),
 		TasksDir:     filepath.Join("data", "tasks"),
