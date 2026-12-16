@@ -17,6 +17,7 @@ import (
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
 	"go-claude-front/internal/tasking"
+	"go-claude-front/internal/working"
 	"go-claude-front/web"
 )
 
@@ -38,9 +39,12 @@ func main() {
 	}
 
 	// Claude を使う設定なら、コマンドが無いことに起動した時点で気づけるようにする。
-	// TODO: タスクの作業はまだ仮のもので、Claude を呼ばない。
 	var namer naming.Namer = naming.FirstLine{}
 	var planner pipeline.Planner = pipeline.DummyPlanner{Delay: 5 * time.Second}
+	var worker pipeline.Worker = pipeline.DummyWorker{Delay: 5 * time.Second}
+	discard := func(docs.Detail) {} // 消したタスクの作業フォルダを片付ける
+	reqStore := docs.NewStore(cfg.RequestsDir)
+	taskStore := docs.NewStore(cfg.TasksDir)
 	if cfg.Claude.Enabled {
 		client, err := claude.New(cfg.Claude.Options())
 		if err != nil {
@@ -48,11 +52,21 @@ func main() {
 		}
 		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
 		planner = tasking.Planner{Runner: client, Model: cfg.Claude.Models.Tasking, Workspace: cfg.WorkspaceDir}
+
+		workClient, err := claude.New(cfg.Claude.WorkOptions())
+		if err != nil {
+			log.Fatal(err)
+		}
+		m := cfg.Claude.Models
+		w, err := working.New(workClient, taskStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying}, cfg.WorkspaceDir, cfg.WorktreesDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		worker = w
+		discard = func(task docs.Detail) { w.Discard(context.Background(), task) }
 	}
 
-	reqStore := docs.NewStore(cfg.RequestsDir)
-	taskStore := docs.NewStore(cfg.TasksDir)
-	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore, planner, pipeline.DummyWorker{Delay: 5 * time.Second})
+	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore, planner, worker)
 	if err := runner.Resume(); err != nil {
 		log.Fatalf("resume pipeline: %v", err)
 	}
@@ -162,6 +176,7 @@ func main() {
 			writeStoreError(w, "delete task", err)
 			return
 		}
+		discard(task)
 		// 残りのタスクがすべて完了していれば、要望を完了にする。
 		// 消したタスクに依存していたタスクは、始められるようになる。
 		runner.CheckRequestDone(task.Request)

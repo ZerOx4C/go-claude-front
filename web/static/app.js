@@ -238,6 +238,7 @@ class DetailView {
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       approve: $("detail-approve"), review: $("review"), revisionList: $("revision-list"), revisionInput: $("revision-input"),
       revisionText: $("revision-text"), revisionError: $("revision-error"), reviseButton: $("revise-button"),
+      reports: $("reports"), reportList: $("report-list"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
@@ -274,6 +275,7 @@ class DetailView {
     el.start.hidden = true;
     el.approve.hidden = true;
     el.review.hidden = true;
+    el.reports.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
     showError(el.error, message);
@@ -300,6 +302,7 @@ class DetailView {
     this.renderLinks();
     this.renderQuestions();
     this.renderReview();
+    this.renderReports();
     el.failure.hidden = !d.error;
     el.failure.textContent = "失敗した理由: " + d.error;
     // 編集は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
@@ -383,6 +386,21 @@ class DetailView {
     } finally {
       this.el.answerButton.disabled = false;
     }
+  }
+
+  // 実装と検証の報告を、新しいものから順に並べる。
+  renderReports() {
+    const reports = [...(this.detail.reports || [])].reverse();
+    this.el.reports.hidden = reports.length === 0;
+    this.el.reportList.replaceChildren(...reports.map((r) => {
+      const li = document.createElement("li");
+      const label = document.createElement("strong");
+      label.textContent = r.role === "verify" ? (r.passed ? "検証: 合格" : "検証: 不合格") : "実装";
+      const text = document.createElement("div");
+      text.textContent = r.text;
+      li.append(label, text);
+      return li;
+    }));
   }
 
   // 出した修正指示を並べる。承認待ちの要望なら、指示の入力欄と承認のボタンも出す。

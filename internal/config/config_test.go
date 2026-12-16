@@ -82,16 +82,18 @@ func TestLoadClaude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Claude{Command: "claude", Timeout: 10 * time.Minute, MaxParallel: 2, UsageLog: filepath.Join("data", "claude-usage.jsonl"), Models: Models{Naming: "haiku", Tasking: "opus"}}
+	want := Claude{Command: "claude", Timeout: 10 * time.Minute, MaxParallel: 2, WorkTimeout: time.Hour, WorkMaxParallel: 2, UsageLog: filepath.Join("data", "claude-usage.jsonl"),
+		Models: Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "opus"}}
 	if cfg.Claude != want || cfg.WorkspaceDir != ".." {
 		t.Fatalf("default = %+v", cfg)
 	}
 
-	cfg, err = load("workspace_dir: ws\nclaude:\n  enabled: true\n  command: my-claude\n  timeout: 90s\n  max_parallel: 3\n  usage_log: u.jsonl\n  models:\n    naming: sonnet\n    tasking: fable\n")
+	cfg, err = load("workspace_dir: ws\nclaude:\n  enabled: true\n  command: my-claude\n  timeout: 90s\n  max_parallel: 3\n  work_timeout: 2h\n  work_max_parallel: 4\n  usage_log: u.jsonl\n  models:\n    naming: sonnet\n    tasking: fable\n    working: m1\n    working_hard: m2\n    verifying: m3\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = Claude{Enabled: true, Command: "my-claude", Timeout: 90 * time.Second, MaxParallel: 3, UsageLog: filepath.Join(dir, "u.jsonl"), Models: Models{Naming: "sonnet", Tasking: "fable"}}
+	want = Claude{Enabled: true, Command: "my-claude", Timeout: 90 * time.Second, MaxParallel: 3, WorkTimeout: 2 * time.Hour, WorkMaxParallel: 4, UsageLog: filepath.Join(dir, "u.jsonl"),
+		Models: Models{Naming: "sonnet", Tasking: "fable", Working: "m1", WorkingHard: "m2", Verifying: "m3"}}
 	if cfg.Claude != want || cfg.WorkspaceDir != filepath.Join(dir, "ws") {
 		t.Fatalf("cfg = %+v", cfg)
 	}

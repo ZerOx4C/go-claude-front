@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
+	"go-claude-front/internal/ask"
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/pipeline"
@@ -66,10 +66,7 @@ const system = `あなたは開発の要望をタスクに分ける担当です�
 
 # 質問
 
-- 4件まで。
-- question: 前提を含めて、この文だけで答えられるように書き、「?」で終える。
-- options: 2〜4個。選んだときに何が起きるかが分かる短い文にする。おすすめがあれば先頭に置き、末尾に「(おすすめ)」を付ける。「その他」は入れない。自由記述の欄は画面に必ず出る。
-- multiple: 選択肢を同時に選べるときだけ true。
+` + ask.Rules + `
 
 # 修正指示
 
@@ -112,19 +109,9 @@ func schema(repos []repo) (string, error) {
 		names[i] = r.name
 	}
 	str := map[string]any{"type": "string"}
-	list := func(items any) map[string]any { return map[string]any{"type": "array", "items": items} }
-	// すべての項目を必須にする。
-	object := func(props map[string]any) map[string]any {
-		required := make([]string, 0, len(props))
-		for k := range props {
-			required = append(required, k)
-		}
-		slices.Sort(required)
-		return map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false}
-	}
 	taskProps := func(extra ...string) map[string]any {
 		props := map[string]any{
-			"title": str, "body": str, "depends": list(str),
+			"title": str, "body": str, "depends": ask.List(str),
 			"repo":       map[string]any{"type": "string", "enum": names},
 			"difficulty": map[string]any{"type": "string", "enum": []string{docs.DifficultyStandard, docs.DifficultyHard}},
 		}
@@ -133,11 +120,11 @@ func schema(repos []repo) (string, error) {
 		}
 		return props
 	}
-	data, err := json.Marshal(object(map[string]any{
-		"questions": list(object(map[string]any{"question": str, "multiple": map[string]any{"type": "boolean"}, "options": list(str)})),
-		"add":       list(object(taskProps("key", "slug"))),
-		"change":    list(object(taskProps("id"))),
-		"delete":    list(str),
+	data, err := json.Marshal(ask.Object(map[string]any{
+		"questions": ask.Schema(),
+		"add":       ask.List(ask.Object(taskProps("key", "slug"))),
+		"change":    ask.List(ask.Object(taskProps("id"))),
+		"delete":    ask.List(str),
 	}))
 	return string(data), err
 }
@@ -181,12 +168,7 @@ func (p Planner) Plan(ctx context.Context, in pipeline.Input) (pipeline.Plan, er
 		return pipeline.Plan{}, err
 	}
 
-	plan := pipeline.Plan{Delete: out.Delete, Session: res.SessionID}
-	for _, q := range out.Questions {
-		// 画面は選択肢を文字で見分けるので、同じものは1つにする。
-		q.Options = unique(q.Options)
-		plan.Questions = append(plan.Questions, q)
-	}
+	plan := pipeline.Plan{Questions: ask.Clean(out.Questions), Delete: out.Delete, Session: res.SessionID}
 	for _, a := range out.Add {
 		plan.Add = append(plan.Add, a.draft(a.Key, a.Slug))
 	}
@@ -194,16 +176,6 @@ func (p Planner) Plan(ctx context.Context, in pipeline.Input) (pipeline.Plan, er
 		plan.Change = append(plan.Change, pipeline.Change{ID: c.ID, Draft: c.draft("", "")})
 	}
 	return plan, nil
-}
-
-func unique(list []string) []string {
-	var u []string
-	for _, s := range list {
-		if !slices.Contains(u, s) {
-			u = append(u, s)
-		}
-	}
-	return u
 }
 
 // prompt は新しい会話の依頼文を返す。
@@ -220,7 +192,7 @@ func prompt(in pipeline.Input, repos []repo) string {
 		}
 	}
 	fmt.Fprintf(&b, "\n# 要望\n\n<request>\n%s\n</request>\n", in.Request.Body)
-	writeAnswers(&b, in.Request)
+	ask.WriteAnswers(&b, in.Request.Questions)
 	writeRevision(&b, in, true)
 	return b.String()
 }
@@ -228,27 +200,10 @@ func prompt(in pipeline.Input, repos []repo) string {
 // followUp は前の会話の続きの依頼文を返す。要望、リポジトリの一覧、タスクの本文は会話の中にあるので省く。
 func followUp(in pipeline.Input) string {
 	var b strings.Builder
-	writeAnswers(&b, in.Request)
+	ask.WriteAnswers(&b, in.Request.Questions)
 	writeRevision(&b, in, false)
 	b.WriteString("\n続けてください。\n")
 	return b.String()
-}
-
-func writeAnswers(b *strings.Builder, req docs.Detail) {
-	if len(req.Questions) == 0 {
-		return
-	}
-	b.WriteString("\n# 質問への回答\n\n")
-	for _, q := range req.Questions {
-		if q.Answer == nil {
-			continue
-		}
-		parts := slices.Clone(q.Answer.Selected)
-		if q.Answer.Text != "" {
-			parts = append(parts, q.Answer.Text)
-		}
-		fmt.Fprintf(b, "質問: %s\n回答: %s\n\n", q.Text, strings.Join(parts, " / "))
-	}
 }
 
 // writeRevision は今のタスクと修正指示を書く。full が false なら、タスクの本文を省く。

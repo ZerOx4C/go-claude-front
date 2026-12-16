@@ -2,13 +2,14 @@ package docs
 
 import "strings"
 
-// document は文書を、先頭の「---」で囲まれたフロントマターの行と、本文と、質問・修正指示の欄に分けたもの。
+// document は文書を、先頭の「---」で囲まれたフロントマターの行と、本文と、質問・修正指示・作業の記録の欄に分けたもの。
 // フロントマターは知らないキーの行も順番どおりに残し、書き戻したときに消えないようにする。
 type document struct {
 	front     []string   // フロントマターの行(「---」は含めない)。フロントマターが無ければ nil
 	body      string     // 本文(前後の空白を除いたもの)。後ろの欄は含めない
 	questions []Question // 本文の後ろに記録した質問
 	revisions []Revision // 質問の後ろに記録した修正指示
+	reports   []Report   // 最後に置く作業の記録
 }
 
 // parseDocument は文書を document に分ける。改行は LF にそろえる。
@@ -27,7 +28,11 @@ func parseDocument(s string) (document, error) {
 		}
 	}
 	// 後ろの欄から順に取り出す。
-	body, err := splitSection(rest, revisionsMarker, &d.revisions)
+	body, err := splitSection(rest, reportsMarker, &d.reports)
+	if err != nil {
+		return document{}, err
+	}
+	body, err = splitSection(body, revisionsMarker, &d.revisions)
 	if err != nil {
 		return document{}, err
 	}
@@ -108,7 +113,7 @@ func formatList(list []string) string {
 	return "[" + strings.Join(list, ", ") + "]"
 }
 
-// String は文書の文字列に戻す。本文が空なら本文の前の空行も付けない。質問と修正指示があれば本文の後ろに欄を付ける。
+// String は文書の文字列に戻す。本文が空なら本文の前の空行も付けない。質問、修正指示、作業の記録があれば本文の後ろに欄を付ける。
 func (d document) String() (string, error) {
 	var b strings.Builder
 	b.WriteString("---\n")
@@ -127,7 +132,11 @@ func (d document) String() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, section := range []string{qs, rs} {
+	ps, err := formatSection(reportsMarker, reportsHeader, d.reports)
+	if err != nil {
+		return "", err
+	}
+	for _, section := range []string{qs, rs, ps} {
 		if section != "" {
 			b.WriteString("\n" + section)
 		}

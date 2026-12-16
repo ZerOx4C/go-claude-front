@@ -102,8 +102,21 @@ func TestRun(t *testing.T) {
 		t.Errorf("args = %q", out.Args)
 	}
 
-	// 2回目は会話の続き。記録は2行になる。
+	// 変更を許すのは Write を指定したときだけ。
+	if slices.Contains(out.Args, "--permission-mode") {
+		t.Errorf("args = %q", out.Args)
+	}
 	r := req()
+	r.Write = true
+	if _, err := c.Run(context.Background(), r, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") {
+		t.Errorf("write args = %q", out.Args)
+	}
+
+	// 次は会話の続き。記録は1回につき1行になる。
+	r = req()
 	r.Resume, r.Tools = "s1", []string{"Read", "Grep"}
 	if _, err := c.Run(context.Background(), r, &out); err != nil {
 		t.Fatal(err)
@@ -113,7 +126,7 @@ func TestRun(t *testing.T) {
 	}
 	data, _ := os.ReadFile(logPath)
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 || !strings.Contains(lines[0], `"label":"test"`) || !strings.Contains(lines[0], `"cache_read_input_tokens":3`) || !strings.Contains(lines[1], `"resumed":true`) {
+	if len(lines) != 3 || !strings.Contains(lines[0], `"label":"test"`) || !strings.Contains(lines[0], `"cache_read_input_tokens":3`) || !strings.Contains(lines[2], `"resumed":true`) {
 		t.Fatalf("log = %s", data)
 	}
 }

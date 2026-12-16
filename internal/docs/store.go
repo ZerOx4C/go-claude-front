@@ -97,8 +97,12 @@ type Detail struct {
 	Questions []Question `json:"questions"`
 	// Revisions は要望に出した修正指示。古い順。
 	Revisions []Revision `json:"revisions,omitempty"`
-	// Session は Claude との会話の ID(フロントマターの session)。タスク化を続きから始めるのに使う。
+	// Reports はタスクの作業の記録。古い順。
+	Reports []Report `json:"reports,omitempty"`
+	// Session は Claude との会話の ID(フロントマターの session)。タスク化や実装を続きから始めるのに使う。
 	Session string `json:"-"`
+	// Checkpoint はタスクの作業をどこまで終えたか(フロントマターの checkpoint)。中身は作業をする側が決める。
+	Checkpoint string `json:"-"`
 }
 
 // Store は dir 直下の *.md を文書として扱う。
@@ -432,10 +436,12 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"),
 			Request: raw.get("request"), Depends: parseList(raw.get("depends")),
 			Repos: parseList(raw.get("repos")), Error: raw.get("error"), Difficulty: raw.get("difficulty")},
-		Body:      raw.body,
-		Questions: raw.questions,
-		Revisions: raw.revisions,
-		Session:   raw.get("session"),
+		Body:       raw.body,
+		Questions:  raw.questions,
+		Revisions:  raw.revisions,
+		Reports:    raw.reports,
+		Session:    raw.get("session"),
+		Checkpoint: raw.get("checkpoint"),
 	}, raw, nil
 }
 

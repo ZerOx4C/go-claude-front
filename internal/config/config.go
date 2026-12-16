@@ -29,6 +29,8 @@ type Config struct {
 	TasksDir string
 	// WorkspaceDir は対象リポジトリを並べて置いているフォルダ(config.yaml の workspace_dir、既定 "..")。
 	WorkspaceDir string
+	// WorktreesDir はタスクごとの作業フォルダを置くフォルダ(config.yaml の worktrees_dir、既定 "data/worktrees")。
+	WorktreesDir string
 	Claude       Claude
 }
 
@@ -42,6 +44,10 @@ type Claude struct {
 	Timeout time.Duration
 	// MaxParallel は同時に動かす数の上限。
 	MaxParallel int
+	// WorkTimeout と WorkMaxParallel は、タスクの実装と検証の呼び出しでの Timeout と MaxParallel。
+	// 作業は長くかかるので、命名やタスク化を待たせないよう別に数える。
+	WorkTimeout     time.Duration
+	WorkMaxParallel int
 	// UsageLog は使用量を追記するファイル。
 	UsageLog string
 	Models   Models
@@ -53,11 +59,21 @@ type Models struct {
 	Naming string `yaml:"naming"`
 	// Tasking は要望をタスクに分け、修正指示に沿って直すモデル。
 	Tasking string `yaml:"tasking"`
+	// Working と WorkingHard は、難度が標準のタスクと難しいタスクを実装するモデル。
+	Working     string `yaml:"working"`
+	WorkingHard string `yaml:"working_hard"`
+	// Verifying は実装を検証するモデル。
+	Verifying string `yaml:"verifying"`
 }
 
 // Options は claude.New に渡す設定を返す。
 func (c Claude) Options() claude.Options {
 	return claude.Options{Command: c.Command, Timeout: c.Timeout, MaxParallel: c.MaxParallel, UsageLog: c.UsageLog}
+}
+
+// WorkOptions はタスクの実装と検証に使う Client の設定を返す。
+func (c Claude) WorkOptions() claude.Options {
+	return claude.Options{Command: c.Command, Timeout: c.WorkTimeout, MaxParallel: c.WorkMaxParallel, UsageLog: c.UsageLog}
 }
 
 // file は config.yaml の中身。書かれていない項目は既定値を使う。
@@ -66,13 +82,16 @@ type file struct {
 	RequestsDir  string `yaml:"requests_dir"`
 	TasksDir     string `yaml:"tasks_dir"`
 	WorkspaceDir string `yaml:"workspace_dir"`
+	WorktreesDir string `yaml:"worktrees_dir"`
 	Claude       struct {
-		Enabled     bool   `yaml:"enabled"`
-		Command     string `yaml:"command"`
-		Timeout     string `yaml:"timeout"`
-		MaxParallel int    `yaml:"max_parallel"`
-		UsageLog    string `yaml:"usage_log"`
-		Models      Models `yaml:"models"`
+		Enabled         bool   `yaml:"enabled"`
+		Command         string `yaml:"command"`
+		Timeout         string `yaml:"timeout"`
+		MaxParallel     int    `yaml:"max_parallel"`
+		WorkTimeout     string `yaml:"work_timeout"`
+		WorkMaxParallel int    `yaml:"work_max_parallel"`
+		UsageLog        string `yaml:"usage_log"`
+		Models          Models `yaml:"models"`
 	} `yaml:"claude"`
 }
 
@@ -84,12 +103,15 @@ func Load(path string) (Config, error) {
 		RequestsDir:  filepath.Join("data", "requests"),
 		TasksDir:     filepath.Join("data", "tasks"),
 		WorkspaceDir: "..",
+		WorktreesDir: filepath.Join("data", "worktrees"),
 		Claude: Claude{
-			Command:     "claude",
-			Timeout:     10 * time.Minute,
-			MaxParallel: 2,
-			UsageLog:    filepath.Join("data", "claude-usage.jsonl"),
-			Models:      Models{Naming: "haiku", Tasking: "opus"},
+			Command:         "claude",
+			Timeout:         10 * time.Minute,
+			MaxParallel:     2,
+			WorkTimeout:     time.Hour,
+			WorkMaxParallel: 2,
+			UsageLog:        filepath.Join("data", "claude-usage.jsonl"),
+			Models:          Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "opus"},
 		},
 	}
 
@@ -113,31 +135,49 @@ func Load(path string) (Config, error) {
 	if f.WorkspaceDir != "" {
 		cfg.WorkspaceDir = resolve(filepath.Dir(path), f.WorkspaceDir)
 	}
+	if f.WorktreesDir != "" {
+		cfg.WorktreesDir = resolve(filepath.Dir(path), f.WorktreesDir)
+	}
 	cfg.Claude.Enabled = f.Claude.Enabled
 	if f.Claude.Command != "" {
 		cfg.Claude.Command = f.Claude.Command
 	}
-	if f.Claude.Timeout != "" {
-		d, err := time.ParseDuration(f.Claude.Timeout)
-		if err != nil || d <= 0 {
-			return Config{}, fmt.Errorf("%s: claude.timeout %q は 10m や 90s のように書いてください", path, f.Claude.Timeout)
+	for _, t := range []struct {
+		name, value string
+		to          *time.Duration
+	}{{"timeout", f.Claude.Timeout, &cfg.Claude.Timeout}, {"work_timeout", f.Claude.WorkTimeout, &cfg.Claude.WorkTimeout}} {
+		if t.value == "" {
+			continue
 		}
-		cfg.Claude.Timeout = d
+		d, err := time.ParseDuration(t.value)
+		if err != nil || d <= 0 {
+			return Config{}, fmt.Errorf("%s: claude.%s %q は 10m や 90s のように書いてください", path, t.name, t.value)
+		}
+		*t.to = d
 	}
-	if f.Claude.MaxParallel < 0 {
-		return Config{}, fmt.Errorf("%s: claude.max_parallel は1以上にしてください", path)
-	}
-	if f.Claude.MaxParallel > 0 {
-		cfg.Claude.MaxParallel = f.Claude.MaxParallel
+	for _, n := range []struct {
+		name  string
+		value int
+		to    *int
+	}{{"max_parallel", f.Claude.MaxParallel, &cfg.Claude.MaxParallel}, {"work_max_parallel", f.Claude.WorkMaxParallel, &cfg.Claude.WorkMaxParallel}} {
+		if n.value < 0 {
+			return Config{}, fmt.Errorf("%s: claude.%s は1以上にしてください", path, n.name)
+		}
+		if n.value > 0 {
+			*n.to = n.value
+		}
 	}
 	if f.Claude.UsageLog != "" {
 		cfg.Claude.UsageLog = resolve(filepath.Dir(path), f.Claude.UsageLog)
 	}
-	if f.Claude.Models.Naming != "" {
-		cfg.Claude.Models.Naming = f.Claude.Models.Naming
-	}
-	if f.Claude.Models.Tasking != "" {
-		cfg.Claude.Models.Tasking = f.Claude.Models.Tasking
+	m, models := f.Claude.Models, &cfg.Claude.Models
+	for _, v := range []struct {
+		value string
+		to    *string
+	}{{m.Naming, &models.Naming}, {m.Tasking, &models.Tasking}, {m.Working, &models.Working}, {m.WorkingHard, &models.WorkingHard}, {m.Verifying, &models.Verifying}} {
+		if v.value != "" {
+			*v.to = v.value
+		}
 	}
 	return cfg, nil
 }

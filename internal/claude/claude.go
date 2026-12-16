@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,10 @@ type Request struct {
 	// Tools は使わせる組み込みツール(例: Read, Grep, Glob)。空なら何も使わせない。
 	// 許可の要る操作は、尋ねる相手がいないのですべて断られる。
 	Tools []string
+	// Write が true なら、Dir の中のファイルの変更とコマンドの実行を許す。
+	// 危ない操作かどうかは Claude Code の auto モードが1つずつ判断し、git push は必ず断る。
+	// Dir の外は、ファイルのツールでは読み書きできないが、コマンドでは触れる。
+	Write bool
 	// Dir は作業フォルダ。ファイルのツールはこの中だけを読める。空ならこのプロセスの作業フォルダ。
 	Dir string
 	// Resume は続きから始める会話の ID。空なら新しい会話にする。会話を始めたときと同じ Dir を指定する。
@@ -64,6 +70,7 @@ type Client struct {
 	command  string
 	timeout  time.Duration
 	usageLog string
+	env      []string
 	slots    chan struct{}
 	logMu    sync.Mutex
 }
@@ -86,7 +93,35 @@ func New(o Options) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("claude コマンドが見つかりません: %w", err)
 	}
-	return &Client{command: command, timeout: o.Timeout, usageLog: o.UsageLog, slots: make(chan struct{}, max(o.MaxParallel, 1))}, nil
+	// 利用者の自動メモリ(MEMORY.md)は引数では外せない。
+	env := append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	if bash := findGitBash(); bash != "" {
+		env = append(env, gitBashEnv+"="+bash)
+	}
+	return &Client{command: command, timeout: o.Timeout, usageLog: o.UsageLog, env: env, slots: make(chan struct{}, max(o.MaxParallel, 1))}, nil
+}
+
+const gitBashEnv = "CLAUDE_CODE_GIT_BASH_PATH"
+
+// findGitBash は Windows で、PATH にある git と一緒に入っている bash.exe のパスを返す。
+// claude は既定の場所に無い Git Bash を見つけられず、Bash ツールを使えなくするため。
+// 環境変数で指定済みか、見つからなければ空文字を返す。
+func findGitBash() string {
+	if runtime.GOOS != "windows" || os.Getenv(gitBashEnv) != "" {
+		return ""
+	}
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return ""
+	}
+	// git.exe は、入れたフォルダの cmd、bin、mingw64/bin のどれかにある。
+	for dir := filepath.Dir(git); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		bash := filepath.Join(dir, "bin", "bash.exe")
+		if _, err := os.Stat(bash); err == nil {
+			return bash
+		}
+	}
+	return ""
 }
 
 // response は --output-format json の出力のうち使う項目。
@@ -134,8 +169,13 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.command, args(req)...)
 	cmd.Dir = req.Dir
-	// 利用者の自動メモリ(MEMORY.md)は引数では外せない。
-	cmd.Env = append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
+	cmd.Env = c.env
+	if runtime.GOOS == "windows" {
+		// claude が動かしているコマンドも一緒に止める。
+		cmd.Cancel = func() error {
+			return exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid)).Run()
+		}
+	}
 	// 依頼文は長くなりうるので、コマンドラインの長さの上限に触れないよう標準入力で渡す。
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
@@ -194,6 +234,11 @@ func args(req Request) []string {
 		"--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
 		// 許可を尋ねる操作は、待たずに断る。
 		"--permission-prompts", "none",
+	}
+	if req.Write {
+		a = append(a, "--restricted", "--permission-mode", "auto", "--disallowedTools=Bash(git push *)",
+			// コミットメッセージに Co-Authored-By を付けさせない。
+			"--settings", `{"attribution":{"commit":"","pr":""}}`)
 	}
 	if req.Resume != "" {
 		a = append(a, "--resume", req.Resume)

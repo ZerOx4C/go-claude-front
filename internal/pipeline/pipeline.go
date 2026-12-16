@@ -29,12 +29,11 @@ import (
 
 // Worker はタスクの作業をする。
 // 利用者に尋ねたいことがあれば、作業を終える代わりに質問を返す。task.Questions にはそれまでの質問と回答が入っている。
-// 将来は Claude に作業させる実装に差し替える。
 type Worker interface {
 	Work(ctx context.Context, task docs.Detail) ([]docs.Question, error)
 }
 
-// DummyWorker は仮の Worker。Claude との連携ができるまで使う。
+// DummyWorker は Claude を使わない設定のときの、仮の Worker。
 // Delay だけ待ってから、まだ質問していなければ仮の質問を返し、質問済みなら作業を終えたことにする。
 type DummyWorker struct {
 	Delay time.Duration
