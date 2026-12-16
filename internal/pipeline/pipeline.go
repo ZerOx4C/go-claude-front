@@ -24,10 +24,12 @@ import (
 	"go-claude-front/internal/docs"
 )
 
-// Draft は作るタスク1件の名前、本文、対象リポジトリ。
+// Draft は作るタスク1件の名前、slug、本文、対象リポジトリ。
 type Draft struct {
 	Title string
-	Body  string
+	// Slug はファイル名に使う、内容を表す英語の短い名前。
+	Slug string
+	Body string
 	// Repo は対象リポジトリの名前。タスクの対象は1つだけにする。対象が無ければ空。
 	Repo string
 }
@@ -116,7 +118,7 @@ func (d DummyBreakdowner) Breakdown(ctx context.Context, request docs.Detail) ([
 	if len(request.Questions) == 0 {
 		return nil, dummyQuestions("タスクの分け方"), nil
 	}
-	draft := Draft{Title: request.Title, Body: request.Body}
+	draft := Draft{Title: request.Title, Slug: "test-slug", Body: request.Body}
 	if len(request.Repos) > 0 {
 		draft.Repo = request.Repos[0]
 	}
@@ -465,7 +467,7 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 		if d.Repo != "" {
 			fields = append(fields, docs.ReposField(d.Repo))
 		}
-		t, err := r.tasks.Add(r.ctx, d.Title, d.Body, fields...)
+		t, err := r.tasks.Add(d.Title, d.Slug, d.Body, fields...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("add task: %w", err)
 		}

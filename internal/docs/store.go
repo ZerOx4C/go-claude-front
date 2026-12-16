@@ -3,7 +3,6 @@
 package docs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -75,8 +74,7 @@ type Detail struct {
 
 // Store は dir 直下の *.md を文書として扱う。
 type Store struct {
-	dir   string
-	slugs slug.Generator
+	dir string
 	// mu はこのプロセスの中での読み書きを守る。書き換えは Lock で直列にし、同じ秒に同じ slug の追加が
 	// 重なったときのファイル名の決定と、ステータスの確認から書き換えまでに割り込ませない。
 	// 読み出しは RLock にする。Windows では読んでいる最中のファイルを置き換えられないため。
@@ -85,9 +83,8 @@ type Store struct {
 }
 
 // NewStore は dir に文書を置く Store を返す。dir は最初の追加のときに作る。
-// ファイル名に入れる slug は slugs で作る。
-func NewStore(dir string, slugs slug.Generator) *Store {
-	return &Store{dir: dir, slugs: slugs, now: time.Now}
+func NewStore(dir string) *Store {
+	return &Store{dir: dir, now: time.Now}
 }
 
 // List は文書を新しい順に返す。フォルダが無ければ空を返す。
@@ -127,21 +124,17 @@ func ReposField(repos ...string) Field {
 }
 
 // Add は文書を open で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
-// ファイル名は「作成日時-slug.md」にする。同じ名前があれば slug の後ろに -2、-3… を付ける。
-func (s *Store) Add(ctx context.Context, title, body string, extra ...Field) (Item, error) {
+// ファイル名は「作成日時-slug.md」にする。slug は slug.Normalize で形をそろえ、使える文字が無ければエラーにする。
+// 同じ名前があれば slug の後ろに -2、-3… を付ける。
+func (s *Store) Add(title, rawSlug, body string, extra ...Field) (Item, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return Item{}, err
 	}
 
-	// slug の取得は時間がかかりうるので、ロックの外で行う。
-	raw, err := s.slugs.Generate(ctx, title, body)
+	sl, err := slug.Normalize(rawSlug)
 	if err != nil {
-		return Item{}, fmt.Errorf("generate slug: %w", err)
-	}
-	sl, err := slug.Normalize(raw)
-	if err != nil {
-		return Item{}, fmt.Errorf("generate slug %q: %w", raw, err)
+		return Item{}, fmt.Errorf("slug %q: %w", rawSlug, err)
 	}
 
 	s.mu.Lock()

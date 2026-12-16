@@ -14,9 +14,8 @@ import (
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
+	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
-	"go-claude-front/internal/slug"
-	"go-claude-front/internal/title"
 	"go-claude-front/web"
 )
 
@@ -38,18 +37,18 @@ func main() {
 	}
 
 	// Claude を使う設定なら、コマンドが無いことに起動した時点で気づけるようにする。
-	// TODO: まだどの処理も Claude を呼ばない。命名から順に、下の仮の実装と差し替える。
+	// TODO: 対象リポジトリ、タスク化、依存関係、作業はまだ仮のもので、Claude を呼ばない。
+	var namer naming.Namer = naming.FirstLine{}
 	if cfg.Claude.Enabled {
-		if _, err := claude.New(cfg.Claude.Options()); err != nil {
+		client, err := claude.New(cfg.Claude.Options())
+		if err != nil {
 			log.Fatal(err)
 		}
-		log.Print("claude: 有効ですが、まだどの処理も Claude を呼びません")
+		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
 	}
 
-	// slug、名前、対象リポジトリ、タスク化、依存関係、作業は、Claude との連携ができるまで仮のものを使う。
-	titles := title.Dummy{}
-	reqStore := docs.NewStore(cfg.RequestsDir, slug.Dummy{})
-	taskStore := docs.NewStore(cfg.TasksDir, slug.Dummy{})
+	reqStore := docs.NewStore(cfg.RequestsDir)
+	taskStore := docs.NewStore(cfg.TasksDir)
 	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
 		pipeline.DummyRepoSelector{}, pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
 	if err := runner.Resume(); err != nil {
@@ -61,11 +60,17 @@ func main() {
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
 	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decodeInput(w, r, titles)
+		body, ok := decodeBody(w, r)
 		if !ok {
 			return
 		}
-		created, err := reqStore.Add(r.Context(), in.Title, in.Body)
+		// 名前を待つあいだに画面を閉じられても、要望は保存する。
+		name, err := namer.Name(context.WithoutCancel(r.Context()), body)
+		if err != nil {
+			writeStoreError(w, "name request", err)
+			return
+		}
+		created, err := reqStore.Add(name.Title, name.Slug, body)
 		if err != nil {
 			writeStoreError(w, "add request", err)
 			return
@@ -80,11 +85,30 @@ func main() {
 		writeJSON(w, http.StatusCreated, created)
 	})
 	mux.HandleFunc("PUT /api/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		in, ok := decodeInput(w, r, titles)
+		id := r.PathValue("id")
+		body, ok := decodeBody(w, r)
 		if !ok {
 			return
 		}
-		d, err := reqStore.Update(r.PathValue("id"), in.Title, in.Body)
+		current, err := reqStore.Get(id)
+		if err == nil && current.Status != docs.StatusOpen {
+			err = docs.ErrNotOpen
+		}
+		if err != nil {
+			writeStoreError(w, "update request", err)
+			return
+		}
+		// 本文が変わっていなければ名前もそのままにし、Claude を呼ばない。ファイル名は編集しても変えないので slug は使わない。
+		title := current.Title
+		if body != current.Body {
+			name, err := namer.Name(context.WithoutCancel(r.Context()), body)
+			if err != nil {
+				writeStoreError(w, "name request", err)
+				return
+			}
+			title = name.Title
+		}
+		d, err := reqStore.Update(id, title, body)
 		if err != nil {
 			writeStoreError(w, "update request", err)
 			return
@@ -202,38 +226,24 @@ type runnerState struct {
 	Playing bool `json:"playing"`
 }
 
-// input は要望の追加・編集で受け取る JSON。
-type input struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-}
-
-// decodeInput は要望の JSON を読む。名前が空なら、titles で本文から名前を作る。
-// 読めなければ 400 を、名前を作れなければ 500 を返して false を返す。
-// 名前も本文も空のときは名前を空のまま返し、Store に ErrEmptyTitle で断らせる。
-func decodeInput(w http.ResponseWriter, r *http.Request, titles title.Generator) (input, bool) {
-	var in input
+// decodeBody は要望の追加・編集の JSON {"body": "本文"} を読み、文書に保存する形(改行は LF、前後の空白なし)の本文を返す。
+// 読めなければ 400 を返して false を返す。
+func decodeBody(w http.ResponseWriter, r *http.Request) (string, bool) {
+	var in struct {
+		Body string `json:"body"`
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
 		http.Error(w, "invalid json", http.StatusBadRequest)
-		return input{}, false
+		return "", false
 	}
-	if strings.TrimSpace(in.Title) == "" && strings.TrimSpace(in.Body) != "" {
-		t, err := titles.Generate(r.Context(), in.Body)
-		if err != nil && !errors.Is(err, title.ErrEmpty) {
-			log.Printf("generate title: %v", err)
-			http.Error(w, "名前を作れませんでした", http.StatusInternalServerError)
-			return input{}, false
-		}
-		in.Title = t
-	}
-	return in, true
+	return strings.TrimSpace(strings.ReplaceAll(in.Body, "\r\n", "\n")), true
 }
 
 // writeStoreError は Store のエラーを HTTP の応答にする。想定外のエラーはログに残して 500 を返す。
 func writeStoreError(w http.ResponseWriter, op string, err error) {
 	switch {
-	case errors.Is(err, docs.ErrEmptyTitle):
-		http.Error(w, "名前か内容を入力してください", http.StatusBadRequest)
+	case errors.Is(err, naming.ErrEmpty), errors.Is(err, docs.ErrEmptyTitle):
+		http.Error(w, "内容を入力してください", http.StatusBadRequest)
 	case errors.Is(err, docs.ErrNotFound):
 		http.Error(w, "見つかりません", http.StatusNotFound)
 	case errors.Is(err, docs.ErrInvalidAnswer):

@@ -505,18 +505,27 @@ form.addEventListener("submit", async (e) => {
     return;
   }
   const id = editingId;
+  const hash = location.hash;
   submitButton.disabled = true;
+  // サーバーが Claude に名前を付けさせるので、数秒かかることがある。
+  submitButton.textContent = id ? "保存中…" : "追加中…";
   try {
     const saved = await api(id ? docURL(KINDS.request, id) : KINDS.request.api, {
       method: id ? "PUT" : "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ body: bodyInput.value }),
     });
+    // 待っているあいだに別のページに移っていたら、そのページのまま一覧だけを読み直す。
+    if (location.hash !== hash) {
+      await loadAll();
+      return;
+    }
     // 編集したら、保存した内容を要望のページで見せる。追加したら一覧に戻る。
     go(id ? pageHash(KINDS.request, saved.id) : "#/");
   } catch (err) {
     showError(formError, (id ? "保存" : "追加") + "できませんでした: " + err.message);
     submitButton.disabled = false;
+    submitButton.textContent = id ? "保存" : "追加";
   }
 });
 

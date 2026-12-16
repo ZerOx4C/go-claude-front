@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"go-claude-front/internal/docs"
-	"go-claude-front/internal/slug"
 )
 
 type failingBreakdowner struct{}
@@ -29,7 +28,7 @@ func (failingWorker) Work(context.Context, docs.Detail) ([]docs.Question, error)
 type twoTasks struct{}
 
 func (twoTasks) Breakdown(_ context.Context, req docs.Detail) ([]Draft, []docs.Question, error) {
-	return []Draft{{Title: req.Title + "1"}, {Title: req.Title + "2"}}, nil, nil
+	return []Draft{{Title: req.Title + "1", Slug: "test-slug"}, {Title: req.Title + "2", Slug: "test-slug"}}, nil, nil
 }
 
 // quickBreakdowner は質問せずに、Delay のあとで要望と同じ名前と本文のタスクを1件返す。
@@ -39,7 +38,7 @@ func (q quickBreakdowner) Breakdown(ctx context.Context, req docs.Detail) ([]Dra
 	if err := sleep(ctx, q.Delay); err != nil {
 		return nil, nil, err
 	}
-	return []Draft{{Title: req.Title, Body: req.Body}}, nil, nil
+	return []Draft{{Title: req.Title, Slug: "test-slug", Body: req.Body}}, nil, nil
 }
 
 // quickWorker は質問せずに、Delay のあとで作業を終える。
@@ -76,8 +75,8 @@ func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
 	t.Helper()
 	dir := t.TempDir()
 	e := env{
-		reqs:  docs.NewStore(filepath.Join(dir, "requests"), slug.Dummy{}),
-		tasks: docs.NewStore(filepath.Join(dir, "tasks"), slug.Dummy{}),
+		reqs:  docs.NewStore(filepath.Join(dir, "requests")),
+		tasks: docs.NewStore(filepath.Join(dir, "tasks")),
 		done:  make(chan string, 16),
 	}
 	e.r = NewRunner(context.Background(), e.reqs, e.tasks, DummyRepoSelector{}, b, w, p)
@@ -108,7 +107,7 @@ func (e env) status(t *testing.T, s *docs.Store, id string) string {
 
 func TestRequestFlowsToDone(t *testing.T) {
 	e := setup(t, quickBreakdowner{Delay: 50 * time.Millisecond}, quickWorker{Delay: 50 * time.Millisecond})
-	req, err := e.reqs.Add(context.Background(), "要望A", "本文A")
+	req, err := e.reqs.Add("要望A", "test-slug", "本文A")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +143,7 @@ func TestRequestFlowsToDone(t *testing.T) {
 
 func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 	e := setup(t, twoTasks{}, failingWorker{})
-	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	req, _ := e.reqs.Add("要望", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +179,7 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 
 func TestBreakdownFailureRevertsToOpen(t *testing.T) {
 	e := setup(t, failingBreakdowner{}, quickWorker{})
-	req, _ := e.reqs.Add(context.Background(), "要望B", "")
+	req, _ := e.reqs.Add("要望B", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -195,16 +194,15 @@ func TestBreakdownFailureRevertsToOpen(t *testing.T) {
 
 func TestResume(t *testing.T) {
 	e := setup(t, quickBreakdowner{}, quickWorker{})
-	ctx := context.Background()
 	// タスクは作ったが tasked にする前に止まった要望。
-	reqC, _ := e.reqs.Add(ctx, "要望C", "")
+	reqC, _ := e.reqs.Add("要望C", "test-slug", "")
 	e.reqs.SetStatus(reqC.ID, docs.StatusOpen, docs.StatusTasking)
-	e.tasks.Add(ctx, "要望C", "", docs.Field{Key: "request", Value: reqC.ID})
+	e.tasks.Add("要望C", "test-slug", "", docs.Field{Key: "request", Value: reqC.ID})
 	// 作業の途中で止まったタスク。
-	reqD, _ := e.reqs.Add(ctx, "要望D", "")
+	reqD, _ := e.reqs.Add("要望D", "test-slug", "")
 	e.reqs.SetStatus(reqD.ID, docs.StatusOpen, docs.StatusTasking)
 	e.reqs.SetStatus(reqD.ID, docs.StatusTasking, docs.StatusTasked)
-	taskD, _ := e.tasks.Add(ctx, "要望D", "", docs.Field{Key: "request", Value: reqD.ID})
+	taskD, _ := e.tasks.Add("要望D", "test-slug", "", docs.Field{Key: "request", Value: reqD.ID})
 	e.tasks.SetStatus(taskD.ID, docs.StatusOpen, docs.StatusWorking)
 
 	if err := e.r.Resume(); err != nil {
@@ -233,7 +231,7 @@ func answerAll(qs []docs.Question) map[int]docs.Answer {
 
 func TestDummyAsksThenFinishes(t *testing.T) {
 	e := setup(t, DummyBreakdowner{}, DummyWorker{})
-	req, _ := e.reqs.Add(context.Background(), "要望E", "")
+	req, _ := e.reqs.Add("要望E", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +294,7 @@ func (c *countingSelector) SelectRepos(context.Context, docs.Detail) ([]string, 
 func TestReposRecorded(t *testing.T) {
 	e := setupWith(t, DummyBreakdowner{}, quickWorker{}, noDepends{})
 	e.r.s = &countingSelector{}
-	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	req, _ := e.reqs.Add("要望", "test-slug", "")
 	// 前のタスク化で決めた対象が残っていても、始めるときに決め直す。
 	e.reqs.SetRepos(req.ID, []string{"old"})
 	if err := e.r.StartRequest(req.ID); err != nil {
@@ -332,7 +330,7 @@ func (failingSelector) SelectRepos(context.Context, docs.Detail) ([]string, erro
 func TestSelectReposFailureRevertsToOpen(t *testing.T) {
 	e := setup(t, quickBreakdowner{}, quickWorker{})
 	e.r.s = failingSelector{}
-	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	req, _ := e.reqs.Add("要望", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -347,10 +345,9 @@ func TestSelectReposFailureRevertsToOpen(t *testing.T) {
 
 func TestResumeAnsweredAsking(t *testing.T) {
 	e := setup(t, DummyBreakdowner{}, quickWorker{})
-	ctx := context.Background()
 	// すべて回答済みなのに asking のまま止まった要望と、回答待ちの要望。
-	answered, _ := e.reqs.Add(ctx, "回答済み", "")
-	waiting, _ := e.reqs.Add(ctx, "回答待ち", "")
+	answered, _ := e.reqs.Add("回答済み", "test-slug", "")
+	waiting, _ := e.reqs.Add("回答待ち", "test-slug", "")
 	for _, id := range []string{answered.ID, waiting.ID} {
 		e.reqs.SetStatus(id, docs.StatusOpen, docs.StatusTasking)
 		e.reqs.AskQuestions(id, docs.StatusTasking, dummyQuestions("x"))
@@ -398,7 +395,7 @@ func TestPausedThenPlayFollowsDepends(t *testing.T) {
 	if e.r.Playing() {
 		t.Fatal("Runner should start paused")
 	}
-	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	req, _ := e.reqs.Add("要望", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +436,7 @@ func TestPausedThenPlayFollowsDepends(t *testing.T) {
 
 func TestPauseStopsStartingNewTasks(t *testing.T) {
 	e := setupWith(t, twoTasks{}, quickWorker{Delay: 50 * time.Millisecond}, chain{})
-	req, _ := e.reqs.Add(context.Background(), "要望", "")
+	req, _ := e.reqs.Add("要望", "test-slug", "")
 	e.r.StartRequest(req.ID)
 	e.wait(t, 1)
 	list, _ := e.tasks.List()
@@ -459,7 +456,7 @@ func TestPauseStopsStartingNewTasks(t *testing.T) {
 
 func TestMissingDependencyCountsAsDone(t *testing.T) {
 	e := setup(t, quickBreakdowner{}, quickWorker{})
-	task, _ := e.tasks.Add(context.Background(), "タスク", "")
+	task, _ := e.tasks.Add("タスク", "test-slug", "")
 	e.tasks.SetDepends(task.ID, []string{"deleted-task"})
 	e.r.Schedule()
 	e.wait(t, 1)

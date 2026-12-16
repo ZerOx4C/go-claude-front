@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,25 +8,22 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"go-claude-front/internal/slug"
 )
 
 func TestAddAndList(t *testing.T) {
-	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "requests")
-	s := NewStore(dir, slug.Dummy{})
+	s := NewStore(dir)
 	s.now = func() time.Time { return time.Date(2026, 12, 15, 9, 45, 0, 0, time.Local) }
 
 	if got, err := s.List(); err != nil || len(got) != 0 {
 		t.Fatalf("List on missing dir = %v, %v", got, err)
 	}
 
-	a, err := s.Add(ctx, "  一覧を\n出す ", "本文1\r\n2行目")
+	a, err := s.Add("  一覧を\n出す ", "test-slug", "本文1\r\n2行目")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := s.Add(ctx, "同じ秒の要望", "")
+	b, err := s.Add("同じ秒の要望", "test-slug", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,35 +50,29 @@ func TestAddAndList(t *testing.T) {
 }
 
 func TestAddRejectsEmptyTitle(t *testing.T) {
-	if _, err := NewStore(t.TempDir(), slug.Dummy{}).Add(context.Background(), " \n ", "x"); err == nil || !strings.Contains(err.Error(), "title") {
+	if _, err := NewStore(t.TempDir()).Add(" \n ", "test-slug", "x"); err == nil || !strings.Contains(err.Error(), "title") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// fixedSlug は決まった文字列を返す Generator。
-type fixedSlug string
-
-func (f fixedSlug) Generate(context.Context, string, string) (string, error) { return string(f), nil }
-
 func TestAddNormalizesSlug(t *testing.T) {
-	s := NewStore(t.TempDir(), fixedSlug(" Add Login Rate "))
-	r, err := s.Add(context.Background(), "x", "")
+	s := NewStore(t.TempDir())
+	r, err := s.Add("x", " Add Login Rate ", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(r.ID, "-add-login-rate") {
 		t.Fatalf("ID = %q", r.ID)
 	}
-	if _, err := NewStore(t.TempDir(), fixedSlug("日本語")).Add(context.Background(), "x", ""); err == nil {
+	if _, err := NewStore(t.TempDir()).Add("x", "日本語", ""); err == nil {
 		t.Fatal("want error for empty slug")
 	}
 }
 
 func TestGetUpdateDelete(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
-	s := NewStore(dir, slug.Dummy{})
-	r, err := s.Add(ctx, "元の名前", "元の本文")
+	s := NewStore(dir)
+	r, err := s.Add("元の名前", "test-slug", "元の本文")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +110,7 @@ func TestGetUpdateDelete(t *testing.T) {
 
 func TestNotOpenCannotChange(t *testing.T) {
 	dir := t.TempDir()
-	s := NewStore(dir, slug.Dummy{})
+	s := NewStore(dir)
 	id := "20261214-093525-tasked"
 	if err := os.WriteFile(filepath.Join(dir, id+".md"), []byte("---\ncreated: 2026-12-14 09:35\nstatus: tasked\n---\n\n本文\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -138,7 +128,7 @@ func TestNotOpenCannotChange(t *testing.T) {
 }
 
 func TestInvalidID(t *testing.T) {
-	s := NewStore(t.TempDir(), slug.Dummy{})
+	s := NewStore(t.TempDir())
 	for _, id := range []string{"", "../x", "a/b", `a\b`, ".hidden"} {
 		if _, err := s.Get(id); !errors.Is(err, ErrNotFound) {
 			t.Errorf("Get(%q) err = %v", id, err)
@@ -147,8 +137,8 @@ func TestInvalidID(t *testing.T) {
 }
 
 func TestAddExtraAndSetStatus(t *testing.T) {
-	s := NewStore(t.TempDir(), slug.Dummy{})
-	it, err := s.Add(context.Background(), "タスク", "", Field{"request", "20261215-000000-req"})
+	s := NewStore(t.TempDir())
+	it, err := s.Add("タスク", "test-slug", "", Field{"request", "20261215-000000-req"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +159,8 @@ func TestAddExtraAndSetStatus(t *testing.T) {
 
 func TestSetDepends(t *testing.T) {
 	dir := t.TempDir()
-	s := NewStore(dir, slug.Dummy{})
-	it, err := s.Add(context.Background(), "タスク", "本文", Field{Key: "request", Value: "r1"})
+	s := NewStore(dir)
+	it, err := s.Add("タスク", "test-slug", "本文", Field{Key: "request", Value: "r1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +194,8 @@ func TestSetDepends(t *testing.T) {
 
 func TestRepos(t *testing.T) {
 	dir := t.TempDir()
-	s := NewStore(dir, slug.Dummy{})
-	it, err := s.Add(context.Background(), "タスク", "本文", ReposField("repo-a"))
+	s := NewStore(dir)
+	it, err := s.Add("タスク", "test-slug", "本文", ReposField("repo-a"))
 	if err != nil || !slices.Equal(it.Repos, []string{"repo-a"}) {
 		t.Fatalf("Add = %+v, %v", it, err)
 	}

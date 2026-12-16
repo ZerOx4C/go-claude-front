@@ -1,20 +1,17 @@
 package docs
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"go-claude-front/internal/slug"
 )
 
 func TestAskAndAnswer(t *testing.T) {
 	dir := t.TempDir()
-	s := NewStore(dir, slug.Dummy{})
-	it, err := s.Add(context.Background(), "要望", "本文")
+	s := NewStore(dir)
+	it, err := s.Add("要望", "test-slug", "本文")
 	if err != nil {
 		t.Fatal(err)
 	}

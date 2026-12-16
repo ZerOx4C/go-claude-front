@@ -1,17 +1,9 @@
 package slug
 
 import (
-	"context"
 	"errors"
 	"testing"
 )
-
-func TestDummy(t *testing.T) {
-	got, err := Dummy{}.Generate(context.Background(), "名前", "本文")
-	if err != nil || got != "test-slug" {
-		t.Fatalf("Generate = %q, %v", got, err)
-	}
-}
 
 func TestNormalize(t *testing.T) {
 	cases := map[string]string{
