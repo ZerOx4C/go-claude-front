@@ -55,8 +55,8 @@ func (s *Store) RequestRevision(id, text string) error {
 	return s.write(id, raw)
 }
 
-// FinishRevision は tasking の要望の修正指示を反映済みにし、承認待ちに戻す。tasking でなければ ErrStatusChanged を返す。
-func (s *Store) FinishRevision(id string) error {
+// FinishTasking は tasking の要望を承認待ちにする。反映していない修正指示があれば、反映済みにする。tasking でなければ ErrStatusChanged を返す。
+func (s *Store) FinishTasking(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, raw, err := s.readRaw(id)
@@ -73,8 +73,8 @@ func (s *Store) FinishRevision(id string) error {
 	return s.write(id, raw)
 }
 
-// Rewrite は承認待ちのタスクの名前、本文、対象リポジトリを書き換える。承認待ちでなければ ErrStatusChanged を返す。
-func (s *Store) Rewrite(id, title, body string, repos []string) error {
+// Rewrite は承認待ちのタスクの名前、本文と、フロントマターの fields の項目を書き換える。値が空の項目は消す。承認待ちでなければ ErrStatusChanged を返す。
+func (s *Store) Rewrite(id, title, body string, fields ...Field) error {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return err
@@ -89,7 +89,9 @@ func (s *Store) Rewrite(id, title, body string, repos []string) error {
 		return ErrStatusChanged
 	}
 	raw.set("title", title)
-	raw.setList("repos", repos)
+	for _, f := range fields {
+		raw.setField(f)
+	}
 	raw.body = body
 	return s.write(id, raw)
 }

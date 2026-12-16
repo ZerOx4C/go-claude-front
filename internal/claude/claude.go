@@ -1,6 +1,6 @@
 // Package claude は claude コマンド(Claude Code)を非対話で1回ずつ起動し、決まった形の JSON で答えを受け取る。
 //
-// 何も指定せずに起動すると、既定のシステムプロンプト、組み込みツール、スキル、MCP サーバー、CLAUDE.md が
+// 何も指定せずに起動すると、既定のシステムプロンプト、組み込みツール、スキル、MCP サーバー、CLAUDE.md、自動メモリが
 // すべて読み込まれ、短い依頼でも数万トークンを使う。ここではそれらを外し、要るツールだけを渡す。
 package claude
 
@@ -134,6 +134,8 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.command, args(req)...)
 	cmd.Dir = req.Dir
+	// 利用者の自動メモリ(MEMORY.md)は引数では外せない。
+	cmd.Env = append(os.Environ(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1")
 	// 依頼文は長くなりうるので、コマンドラインの長さの上限に触れないよう標準入力で渡す。
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
@@ -174,6 +176,11 @@ func (e timeoutError) Error() string {
 }
 
 func (timeoutError) Unwrap() error { return context.DeadlineExceeded }
+
+// IsSessionNotFound は、Resume に指定した会話が見つからなかったときのエラーなら true を返す。
+func IsSessionNotFound(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "No conversation found")
+}
 
 // args は claude に渡す引数を返す。
 func args(req Request) []string {

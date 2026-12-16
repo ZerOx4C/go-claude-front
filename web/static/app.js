@@ -3,6 +3,9 @@
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
 const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗" };
 
+// タスクの difficulty の値を画面の表示名にする。
+const DIFFICULTY_LABELS = { standard: "標準", hard: "難しい" };
+
 // タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
 
@@ -324,6 +327,7 @@ class DetailView {
     }
     // 対象リポジトリは開く先が無いので、リンクにせず名前だけを出す。
     if (d) rows.push(["対象リポジトリ:", d.repos || []]);
+    if (d?.difficulty) rows.push(["難度:", [DIFFICULTY_LABELS[d.difficulty] ?? d.difficulty]]);
     const shown = rows.filter(([, links]) => links.length > 0);
     this.el.links.hidden = shown.length === 0;
     this.el.links.replaceChildren(...shown.flatMap(([label, links]) => {

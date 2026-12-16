@@ -15,7 +15,7 @@ workspace_dir: ..
 
 # claude コマンド(Claude Code)の呼び出し。つながるかは make claude-check で確かめられる。
 claude:
-  # true にすると Claude を呼ぶ。今は要望の名前と slug だけで、タスク化と作業は仮の実装で動く。
+  # true にすると Claude を呼ぶ。今は要望の命名とタスク化だけで、タスクの作業は仮の実装で動く。
   # false ならすべて仮の実装で動き、要望の名前は本文の1行目にする。
   enabled: false
   # コマンドの名前かパス。
@@ -30,3 +30,5 @@ claude:
   models:
     # 要望の名前と slug を作る。
     naming: haiku
+    # 要望をタスクに分け、修正指示に沿って直す。対象リポジトリのコードも調べる。
+    tasking: opus

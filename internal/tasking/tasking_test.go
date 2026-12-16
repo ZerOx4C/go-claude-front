@@ -1,0 +1,156 @@
+package tasking
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"go-claude-front/internal/claude"
+	"go-claude-front/internal/docs"
+	"go-claude-front/internal/pipeline"
+)
+
+// fakeRunner は呼ばれるたびに replies を順に返し、受け取った依頼を覚える。
+type fakeRunner struct {
+	replies []any // JSON の文字列か error
+	reqs    []claude.Request
+}
+
+func (f *fakeRunner) Run(_ context.Context, req claude.Request, out any) (claude.Result, error) {
+	f.reqs = append(f.reqs, req)
+	r := f.replies[0]
+	f.replies = f.replies[1:]
+	if err, ok := r.(error); ok {
+		return claude.Result{}, err
+	}
+	return claude.Result{SessionID: "new"}, json.Unmarshal([]byte(r.(string)), out)
+}
+
+// workspace は repo-a と repo-b の2つのリポジトリを置いたフォルダを作る。
+func workspace(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for path, body := range map[string]string{
+		"repo-a/.git/HEAD":   "",
+		"repo-a/README.md":   "# A\n\n献立を作るアプリ。\n2行目\n",
+		"repo-b/.git/HEAD":   "",
+		"worktree/.git":      "gitdir: x",
+		"plain-dir/file.txt": "",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+const oneTask = `{"questions":[],"add":[{"key":"t1","slug":"add-x","title":"X を足す","repo":"repo-a","difficulty":"hard","depends":["o1"],"body":"本文"}],"change":[{"id":"c1","title":"変更","repo":"repo-b","difficulty":"standard","depends":["t1"],"body":"変更後"}],"delete":["d1"]}`
+
+func TestPlanFirst(t *testing.T) {
+	f := &fakeRunner{replies: []any{oneTask}}
+	dir := workspace(t)
+	plan, err := Planner{Runner: f, Model: "opus", Workspace: dir}.Plan(context.Background(), pipeline.Input{
+		Request: docs.Detail{Body: "X が欲しい"},
+		Others:  []docs.Item{{ID: "o1", Title: "ほか", Repos: []string{"repo-b"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Add) != 1 || plan.Add[0].Key != "t1" || plan.Add[0].Slug != "add-x" || plan.Add[0].Repo != "repo-a" ||
+		plan.Add[0].Difficulty != docs.DifficultyHard || !slices.Equal(plan.Add[0].Depends, []string{"o1"}) || plan.Add[0].Body != "本文" {
+		t.Errorf("add = %+v", plan.Add)
+	}
+	if len(plan.Change) != 1 || plan.Change[0].ID != "c1" || plan.Change[0].Title != "変更" || !slices.Equal(plan.Delete, []string{"d1"}) || plan.Session != "new" {
+		t.Errorf("plan = %+v", plan)
+	}
+
+	req := f.reqs[0]
+	if req.Dir != dir || req.Resume != "" || !req.Keep || slices.Contains(req.Tools, "Bash") || slices.Contains(req.Tools, "Edit") {
+		t.Errorf("req = %+v", req)
+	}
+	for _, want := range []string{"- repo-a: 献立を作るアプリ。\n", "- repo-b: 説明なし\n", "X が欲しい", "id: o1"} {
+		if !strings.Contains(req.Prompt, want) {
+			t.Errorf("prompt should contain %q:\n%s", want, req.Prompt)
+		}
+	}
+	// 対象リポジトリは、置かれているものからだけ選ばせる。
+	if !strings.Contains(req.Schema, `"enum":["repo-a","repo-b"]`) {
+		t.Errorf("schema = %s", req.Schema)
+	}
+}
+
+func TestPlanQuestions(t *testing.T) {
+	f := &fakeRunner{replies: []any{`{"questions":[{"question":"どちら?","multiple":true,"options":["A","B","A"]}],"add":[],"change":[],"delete":[]}`}}
+	plan, err := Planner{Runner: f, Workspace: workspace(t)}.Plan(context.Background(), pipeline.Input{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Questions) != 1 || plan.Questions[0].Text != "どちら?" || !plan.Questions[0].Multiple || !slices.Equal(plan.Questions[0].Options, []string{"A", "B"}) {
+		t.Fatalf("questions = %+v", plan.Questions)
+	}
+}
+
+func TestPlanResume(t *testing.T) {
+	in := pipeline.Input{
+		Request: docs.Detail{
+			Body: "要望の本文", Session: "old",
+			Questions: []docs.Question{{Text: "どちら?", Answer: &docs.Answer{Selected: []string{"A"}, Text: "補足"}}},
+			Revisions: []docs.Revision{{Text: "前の指示", Applied: true}, {Text: "今の指示"}},
+		},
+		Tasks: []docs.Detail{{Item: docs.Item{ID: "c1", Title: "今のタスク"}, Body: "タスクの本文"}},
+	}
+	f := &fakeRunner{replies: []any{oneTask}}
+	p := Planner{Runner: f, Workspace: workspace(t)}
+	if _, err := p.Plan(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	// 続きなら、会話の中にあるものは渡し直さない。
+	got := f.reqs[0]
+	if got.Resume != "old" || strings.Contains(got.Prompt, "要望の本文") || strings.Contains(got.Prompt, "タスクの本文") || strings.Contains(got.Prompt, "前の指示") {
+		t.Errorf("resume req = %+v", got)
+	}
+	for _, want := range []string{"回答: A / 補足", "今の指示", "id: c1"} {
+		if !strings.Contains(got.Prompt, want) {
+			t.Errorf("prompt should contain %q:\n%s", want, got.Prompt)
+		}
+	}
+
+	// 会話が消えていたら、すべてを渡して始め直す。
+	f = &fakeRunner{replies: []any{errors.New("claude: exit status 1: No conversation found with session ID: old"), oneTask}}
+	p.Runner = f
+	if plan, err := p.Plan(context.Background(), in); err != nil || plan.Session != "new" {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	got = f.reqs[1]
+	if got.Resume != "" {
+		t.Errorf("resume = %q", got.Resume)
+	}
+	for _, want := range []string{"要望の本文", "タスクの本文", "前の指示", "今の指示", "回答: A / 補足", "repo-a"} {
+		if !strings.Contains(got.Prompt, want) {
+			t.Errorf("prompt should contain %q:\n%s", want, got.Prompt)
+		}
+	}
+
+	// ほかのエラーではやり直さない。
+	f = &fakeRunner{replies: []any{errors.New("limit reached")}}
+	p.Runner = f
+	if _, err := p.Plan(context.Background(), in); err == nil || len(f.reqs) != 1 {
+		t.Fatalf("err = %v, calls = %d", err, len(f.reqs))
+	}
+}
+
+func TestPlanWithoutRepos(t *testing.T) {
+	f := &fakeRunner{}
+	if _, err := (Planner{Runner: f, Workspace: t.TempDir()}).Plan(context.Background(), pipeline.Input{}); err == nil || len(f.reqs) != 0 {
+		t.Fatalf("err = %v, calls = %d", err, len(f.reqs))
+	}
+}

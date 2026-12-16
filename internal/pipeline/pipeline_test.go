@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -12,11 +11,27 @@ import (
 	"go-claude-front/internal/docs"
 )
 
-type failingBreakdowner struct{}
+// planFunc は関数を Planner にする。
+type planFunc func(in Input) (Plan, error)
 
-func (failingBreakdowner) Breakdown(context.Context, docs.Detail) ([]Draft, []docs.Question, error) {
-	return nil, nil, errors.New("boom")
-}
+func (f planFunc) Plan(_ context.Context, in Input) (Plan, error) { return f(in) }
+
+var failingPlanner = planFunc(func(Input) (Plan, error) { return Plan{}, errors.New("boom") })
+
+// twoTasks は要望1件を、依存関係の無いタスク2件に分ける。
+var twoTasks = planFunc(func(in Input) (Plan, error) {
+	return Plan{Add: []Draft{
+		{Key: "a", Title: in.Request.Title + "1", Slug: "test-slug"},
+		{Key: "b", Title: in.Request.Title + "2", Slug: "test-slug"},
+	}}, nil
+})
+
+// chain は要望1件を、2件目が1件目に依存するタスク2件に分ける。
+var chain = planFunc(func(in Input) (Plan, error) {
+	p, err := twoTasks(in)
+	p.Add[1].Depends = []string{"a"}
+	return p, err
+})
 
 type failingWorker struct{}
 
@@ -24,21 +39,14 @@ func (failingWorker) Work(context.Context, docs.Detail) ([]docs.Question, error)
 	return nil, errors.New("boom")
 }
 
-// twoTasks は要望1件をタスク2件に分ける Breakdowner。
-type twoTasks struct{}
+// quickPlanner は質問せずに、Delay のあとで要望と同じ名前と本文のタスクを1件返す。
+type quickPlanner struct{ Delay time.Duration }
 
-func (twoTasks) Breakdown(_ context.Context, req docs.Detail) ([]Draft, []docs.Question, error) {
-	return []Draft{{Title: req.Title + "1", Slug: "test-slug"}, {Title: req.Title + "2", Slug: "test-slug"}}, nil, nil
-}
-
-// quickBreakdowner は質問せずに、Delay のあとで要望と同じ名前と本文のタスクを1件返す。
-type quickBreakdowner struct{ Delay time.Duration }
-
-func (q quickBreakdowner) Breakdown(ctx context.Context, req docs.Detail) ([]Draft, []docs.Question, error) {
+func (q quickPlanner) Plan(ctx context.Context, in Input) (Plan, error) {
 	if err := sleep(ctx, q.Delay); err != nil {
-		return nil, nil, err
+		return Plan{}, err
 	}
-	return []Draft{{Title: req.Title, Slug: "test-slug", Body: req.Body}}, nil, nil
+	return Plan{Add: []Draft{{Key: "a", Title: in.Request.Title, Slug: "test-slug", Body: in.Request.Body}}}, nil
 }
 
 // quickWorker は質問せずに、Delay のあとで作業を終える。
@@ -48,13 +56,6 @@ func (q quickWorker) Work(ctx context.Context, _ docs.Detail) ([]docs.Question, 
 	return nil, sleep(ctx, q.Delay)
 }
 
-// noDepends はどのタスクにも依存先を付けない Planner。
-type noDepends struct{}
-
-func (noDepends) Plan(context.Context, []docs.Item, []string) (map[string][]string, error) {
-	return nil, nil
-}
-
 type env struct {
 	r     *Runner
 	reqs  *docs.Store
@@ -62,16 +63,16 @@ type env struct {
 	done  chan string
 }
 
-// setup は再生モードで、依存先を付けない Runner を用意する。
-func setup(t *testing.T, b Breakdowner, w Worker) env {
+// setup は再生モードの Runner を用意する。
+func setup(t *testing.T, p Planner, w Worker) env {
 	t.Helper()
-	e := setupWith(t, b, w, noDepends{})
+	e := setupPaused(t, p, w)
 	e.r.playing = true
 	return e
 }
 
-// setupWith は一時停止モードで、依存関係を p で決める Runner を用意する。
-func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
+// setupPaused は一時停止モードの Runner を用意する。
+func setupPaused(t *testing.T, p Planner, w Worker) env {
 	t.Helper()
 	dir := t.TempDir()
 	e := env{
@@ -79,7 +80,7 @@ func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
 		tasks: docs.NewStore(filepath.Join(dir, "tasks")),
 		done:  make(chan string, 16),
 	}
-	e.r = NewRunner(context.Background(), e.reqs, e.tasks, DummyRepoSelector{}, b, DummyReviser{}, w, p)
+	e.r = NewRunner(context.Background(), e.reqs, e.tasks, p, w)
 	e.r.done = func(id string) { e.done <- id }
 	return e
 }
@@ -114,7 +115,7 @@ func (e env) approve(t *testing.T, id string) {
 }
 
 func TestRequestFlowsToDone(t *testing.T) {
-	e := setup(t, quickBreakdowner{Delay: 50 * time.Millisecond}, quickWorker{Delay: 50 * time.Millisecond})
+	e := setup(t, quickPlanner{Delay: 50 * time.Millisecond}, quickWorker{Delay: 50 * time.Millisecond})
 	req, err := e.reqs.Add("要望A", "test-slug", "本文A")
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +158,7 @@ func TestRequestFlowsToDone(t *testing.T) {
 }
 
 func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
-	e := setup(t, twoTasks{}, failingWorker{})
+	e := setup(t, twoTasks, failingWorker{})
 	req, _ := e.reqs.Add("要望", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
@@ -195,7 +196,7 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 }
 
 func TestBreakdownFailure(t *testing.T) {
-	e := setup(t, failingBreakdowner{}, quickWorker{})
+	e := setup(t, failingPlanner, quickWorker{})
 	req, _ := e.reqs.Add("要望B", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
@@ -209,7 +210,7 @@ func TestBreakdownFailure(t *testing.T) {
 	}
 
 	// 失敗した要望はやり直せる。成功したら理由は消える。
-	e.r.b = quickBreakdowner{}
+	e.r.p = quickPlanner{}
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -221,41 +222,8 @@ func TestBreakdownFailure(t *testing.T) {
 	}
 }
 
-// badSlug は2件目の slug がファイル名に使えない案を返す Breakdowner。
-type badSlug struct{}
-
-func (badSlug) Breakdown(context.Context, docs.Detail) ([]Draft, []docs.Question, error) {
-	return []Draft{{Title: "1", Slug: "ok"}, {Title: "2", Slug: "日本語"}}, nil, nil
-}
-
-type failingPlanner struct{}
-
-func (failingPlanner) Plan(context.Context, []docs.Item, []string) (map[string][]string, error) {
-	return nil, errors.New("boom")
-}
-
-// タスクを作りかけて失敗したら、作りかけのタスクを残さない。
-func TestFailureDiscardsTasks(t *testing.T) {
-	for name, e := range map[string]env{
-		"保存の失敗":   setupWith(t, badSlug{}, quickWorker{}, noDepends{}),
-		"依存関係の失敗": setupWith(t, twoTasks{}, quickWorker{}, failingPlanner{}),
-	} {
-		req, _ := e.reqs.Add("要望", "test-slug", "")
-		if err := e.r.StartRequest(req.ID); err != nil {
-			t.Fatal(err)
-		}
-		e.wait(t, 1)
-		if s := e.status(t, e.reqs, req.ID); s != docs.StatusFailed {
-			t.Errorf("%s: status = %q", name, s)
-		}
-		if list, _ := e.tasks.List(); len(list) != 0 {
-			t.Errorf("%s: tasks = %+v", name, list)
-		}
-	}
-}
-
 func TestRetryTask(t *testing.T) {
-	e := setup(t, quickBreakdowner{}, failingWorker{})
+	e := setup(t, quickPlanner{}, failingWorker{})
 	task, _ := e.tasks.Add("タスク", "test-slug", "")
 	if err := e.r.RetryTask(task.ID); !errors.Is(err, docs.ErrStatusChanged) {
 		t.Fatalf("RetryTask on open task err = %v", err)
@@ -280,7 +248,7 @@ func TestRetryTask(t *testing.T) {
 }
 
 func TestResume(t *testing.T) {
-	e := setup(t, quickBreakdowner{}, quickWorker{})
+	e := setup(t, quickPlanner{}, quickWorker{})
 	// タスクは作ったが review にする前に止まった要望。
 	reqC, _ := e.reqs.Add("要望C", "test-slug", "")
 	e.reqs.SetStatus(reqC.ID, docs.StatusOpen, docs.StatusTasking)
@@ -323,7 +291,7 @@ func answerAll(qs []docs.Question) map[int]docs.Answer {
 }
 
 func TestDummyAsksThenFinishes(t *testing.T) {
-	e := setup(t, DummyBreakdowner{}, DummyWorker{})
+	e := setup(t, DummyPlanner{}, DummyWorker{})
 	req, _ := e.reqs.Add("要望E", "test-slug", "")
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
@@ -378,68 +346,8 @@ func TestDummyAsksThenFinishes(t *testing.T) {
 	}
 }
 
-// countingSelector は呼ばれた回数を数え、その回数を名前に入れた2つのリポジトリを返す RepoSelector。
-type countingSelector struct{ n int }
-
-func (c *countingSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
-	c.n++
-	return []string{fmt.Sprintf("repo-a%d", c.n), fmt.Sprintf("repo-b%d", c.n)}, nil
-}
-
-func TestReposRecorded(t *testing.T) {
-	e := setupWith(t, DummyBreakdowner{}, quickWorker{}, noDepends{})
-	e.r.s = &countingSelector{}
-	req, _ := e.reqs.Add("要望", "test-slug", "")
-	// 前のタスク化で決めた対象が残っていても、始めるときに決め直す。
-	e.reqs.SetRepos(req.ID, []string{"old"})
-	if err := e.r.StartRequest(req.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.wait(t, 1) // 質問まで
-	want := []string{"repo-a1", "repo-b1"}
-	d, _ := e.reqs.Get(req.ID)
-	if d.Status != docs.StatusAsking || !slices.Equal(d.Repos, want) {
-		t.Fatalf("request = %+v", d)
-	}
-
-	// 回答のあとの再開では決め直さない。タスクにはそのうちの1つだけを記録する。
-	if err := e.r.AnswerRequest(req.ID, answerAll(d.Questions)); err != nil {
-		t.Fatal(err)
-	}
-	e.wait(t, 1)
-	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusReview || !slices.Equal(d.Repos, want) {
-		t.Fatalf("request after answer = %+v", d)
-	}
-	list, _ := e.tasks.List()
-	if len(list) != 1 || !slices.Equal(list[0].Repos, want[:1]) {
-		t.Fatalf("tasks = %+v", list)
-	}
-}
-
-type failingSelector struct{}
-
-func (failingSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
-	return nil, errors.New("boom")
-}
-
-func TestSelectReposFailure(t *testing.T) {
-	e := setup(t, quickBreakdowner{}, quickWorker{})
-	e.r.s = failingSelector{}
-	req, _ := e.reqs.Add("要望", "test-slug", "")
-	if err := e.r.StartRequest(req.ID); err != nil {
-		t.Fatal(err)
-	}
-	e.wait(t, 1)
-	if s := e.status(t, e.reqs, req.ID); s != docs.StatusFailed {
-		t.Fatalf("status = %q", s)
-	}
-	if list, _ := e.tasks.List(); len(list) != 0 {
-		t.Fatalf("tasks = %+v", list)
-	}
-}
-
 func TestResumeAnsweredAsking(t *testing.T) {
-	e := setup(t, DummyBreakdowner{}, quickWorker{})
+	e := setup(t, DummyPlanner{}, quickWorker{})
 	// すべて回答済みなのに asking のまま止まった要望と、回答待ちの要望。
 	answered, _ := e.reqs.Add("回答済み", "test-slug", "")
 	waiting, _ := e.reqs.Add("回答待ち", "test-slug", "")
@@ -465,30 +373,8 @@ func TestResumeAnsweredAsking(t *testing.T) {
 	}
 }
 
-func TestDummyPlanner(t *testing.T) {
-	tasks := []docs.Item{{ID: "3"}, {ID: "1"}, {ID: "4"}, {ID: "2"}}
-	// 選べる範囲の最後を選ばせる。
-	p := DummyPlanner{Pick: func(n int) int { return n - 1 }}
-	plan, err := p.Plan(context.Background(), tasks, []string{"1", "3", "4"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 一番古い 1 には前のタスクが無いので依存させない。3 と 4 は、それより前のタスクから選ぶ。
-	want := map[string][]string{"3": {"2"}, "4": {"3"}}
-	if len(plan) != len(want) || !slices.Equal(plan["3"], want["3"]) || !slices.Equal(plan["4"], want["4"]) {
-		t.Fatalf("plan = %v", plan)
-	}
-}
-
-// chain は増えたタスクを、作られた順に1つ前のタスクに依存させる Planner。
-type chain struct{}
-
-func (chain) Plan(ctx context.Context, tasks []docs.Item, added []string) (map[string][]string, error) {
-	return DummyPlanner{Pick: func(n int) int { return n - 1 }}.Plan(ctx, tasks, added)
-}
-
 func TestPausedThenPlayFollowsDepends(t *testing.T) {
-	e := setupWith(t, twoTasks{}, quickWorker{Delay: 30 * time.Millisecond}, chain{})
+	e := setupPaused(t, chain, quickWorker{Delay: 30 * time.Millisecond})
 	if e.r.Playing() {
 		t.Fatal("Runner should start paused")
 	}
@@ -533,7 +419,7 @@ func TestPausedThenPlayFollowsDepends(t *testing.T) {
 }
 
 func TestPauseStopsStartingNewTasks(t *testing.T) {
-	e := setupWith(t, twoTasks{}, quickWorker{Delay: 50 * time.Millisecond}, chain{})
+	e := setupPaused(t, chain, quickWorker{Delay: 50 * time.Millisecond})
 	req, _ := e.reqs.Add("要望", "test-slug", "")
 	e.r.StartRequest(req.ID)
 	e.wait(t, 1)
@@ -554,7 +440,7 @@ func TestPauseStopsStartingNewTasks(t *testing.T) {
 }
 
 func TestMissingDependencyCountsAsDone(t *testing.T) {
-	e := setup(t, quickBreakdowner{}, quickWorker{})
+	e := setup(t, quickPlanner{}, quickWorker{})
 	task, _ := e.tasks.Add("タスク", "test-slug", "")
 	e.tasks.SetDepends(task.ID, []string{"deleted-task"})
 	e.r.Schedule()

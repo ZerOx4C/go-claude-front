@@ -19,9 +19,7 @@ package pipeline
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
-	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -29,105 +27,11 @@ import (
 	"go-claude-front/internal/docs"
 )
 
-// Draft は作るタスク1件の名前、slug、本文、対象リポジトリ。
-type Draft struct {
-	Title string
-	// Slug はファイル名に使う、内容を表す英語の短い名前。
-	Slug string
-	Body string
-	// Repo は対象リポジトリの名前。タスクの対象は1つだけにする。対象が無ければ空。
-	Repo string
-}
-
-// RepoSelector は要望の対象リポジトリを決める。タスク化を始めるときに呼ぶ。対象は複数でもよく、無ければ空を返す。
-// 将来は、要望の本文と置かれているリポジトリの状況から Claude に判断させる実装に差し替える。
-type RepoSelector interface {
-	SelectRepos(ctx context.Context, request docs.Detail) ([]string, error)
-}
-
-// DummyRepoSelector は常に "dummy-repo" を返す仮の RepoSelector。Claude との連携ができるまで使う。
-type DummyRepoSelector struct{}
-
-// SelectRepos は "dummy-repo" だけを返す。
-func (DummyRepoSelector) SelectRepos(context.Context, docs.Detail) ([]string, error) {
-	return []string{"dummy-repo"}, nil
-}
-
-// Breakdowner は要望をタスクの案に分ける。
-// 利用者に尋ねたいことがあれば、案の代わりに質問を返す。request.Questions にはそれまでの質問と回答が入っている。
-// request.Repos には要望の対象リポジトリが入っている。案ごとに、その中から対象を1つ選ぶ。
-// 将来は Claude に問い合わせる実装に差し替える。
-type Breakdowner interface {
-	Breakdown(ctx context.Context, request docs.Detail) ([]Draft, []docs.Question, error)
-}
-
 // Worker はタスクの作業をする。
 // 利用者に尋ねたいことがあれば、作業を終える代わりに質問を返す。task.Questions にはそれまでの質問と回答が入っている。
 // 将来は Claude に作業させる実装に差し替える。
 type Worker interface {
 	Work(ctx context.Context, task docs.Detail) ([]docs.Question, error)
-}
-
-// Planner はタスクどうしの依存関係を決める。タスクが増えるたびに呼ぶ。
-// tasks はすべてのタスク(added を含む)、added は今回増えたタスクの ID。
-// 戻り値は依存先を書き換えるタスクの ID と、その新しい依存先。added 以外のタスクを含めてもよい。
-// 作業を始めたタスクの依存先は書き換えない。
-// 将来は Claude に問い合わせる実装に差し替える。
-type Planner interface {
-	Plan(ctx context.Context, tasks []docs.Item, added []string) (map[string][]string, error)
-}
-
-// DummyPlanner は仮の Planner。Claude との連携ができるまで使う。
-// 増えたタスクそれぞれを、それより前に作られたタスクのどれか1件に依存させる。前のタスクが無ければ依存させない。
-// 前のタスクだけを選ぶので、依存関係が循環しない。
-type DummyPlanner struct {
-	// Pick は 0 以上 n 未満の数を返す。nil なら乱数を使う。テストで選び方を決めるのに使う。
-	Pick func(n int) int
-}
-
-// Plan は added のタスクそれぞれに、それより前に作られたタスクを1件選んで依存先にする。
-func (p DummyPlanner) Plan(_ context.Context, tasks []docs.Item, added []string) (map[string][]string, error) {
-	pick := p.Pick
-	if pick == nil {
-		pick = rand.IntN
-	}
-	// ID は作成日時で始まるので、ID の順が作られた順になる。
-	ids := make([]string, len(tasks))
-	for i, t := range tasks {
-		ids[i] = t.ID
-	}
-	slices.Sort(ids)
-	plan := map[string][]string{}
-	for _, id := range added {
-		i, ok := slices.BinarySearch(ids, id)
-		if !ok || i == 0 {
-			continue
-		}
-		plan[id] = []string{ids[pick(i)]}
-	}
-	return plan, nil
-}
-
-// DummyBreakdowner は仮の Breakdowner。Claude との連携ができるまで使う。
-// Delay だけ待ってから、まだ質問していなければ仮の質問を返し、質問済みなら要望と同じ名前と本文のタスクを1件返す。
-// タスクの対象リポジトリは、要望の対象リポジトリの最初のものにする。
-type DummyBreakdowner struct {
-	Delay time.Duration
-}
-
-// Breakdown は Delay だけ待ち、初回は仮の質問を、2回目からは要望と同じ名前と本文の案を1件返す。
-func (d DummyBreakdowner) Breakdown(ctx context.Context, request docs.Detail) ([]Draft, []docs.Question, error) {
-	if err := sleep(ctx, d.Delay); err != nil {
-		return nil, nil, err
-	}
-	if len(request.Questions) == 0 {
-		return nil, dummyQuestions("タスクの分け方"), nil
-	}
-	draft := Draft{Title: request.Title, Slug: "test-slug", Body: request.Body}
-	if len(request.Repos) > 0 {
-		draft.Repo = request.Repos[0]
-	}
-	return []Draft{draft}, nil, nil
 }
 
 // DummyWorker は仮の Worker。Claude との連携ができるまで使う。
@@ -169,11 +73,8 @@ type Runner struct {
 	ctx      context.Context
 	requests *docs.Store
 	tasks    *docs.Store
-	s        RepoSelector
-	b        Breakdowner
-	v        Reviser
-	w        Worker
 	p        Planner
+	w        Worker
 	done     func(id string) // テスト用。要望やタスク1件の処理が終わったら呼ぶ
 
 	// mu は playing を守り、Schedule を1つずつ動かす。同じタスクを二重に始めないようにする。
@@ -183,8 +84,8 @@ type Runner struct {
 
 // NewRunner は Runner を一時停止モードで返す。ctx が終わると進行中の処理をやめる。
 // やめた要望やタスクは tasking・working のまま残り、次の起動の Resume で続ける。
-func NewRunner(ctx context.Context, requests, tasks *docs.Store, s RepoSelector, b Breakdowner, v Reviser, w Worker, p Planner) *Runner {
-	return &Runner{ctx: ctx, requests: requests, tasks: tasks, s: s, b: b, v: v, w: w, p: p, done: func(string) {}}
+func NewRunner(ctx context.Context, requests, tasks *docs.Store, p Planner, w Worker) *Runner {
+	return &Runner{ctx: ctx, requests: requests, tasks: tasks, p: p, w: w, done: func(string) {}}
 }
 
 // Playing は再生モードなら true を返す。
@@ -242,28 +143,6 @@ func (r *Runner) Schedule() {
 	}
 }
 
-// updateDepends は added のタスクが増えたことを Planner に伝え、返ってきた依存先を記録する。
-// 作業を始めたタスクの依存先は書き換えない。
-func (r *Runner) updateDepends(added []string) error {
-	if len(added) == 0 {
-		return nil
-	}
-	list, err := r.tasks.List()
-	if err != nil {
-		return fmt.Errorf("依存関係を決められませんでした: %w", err)
-	}
-	plan, err := r.p.Plan(r.ctx, list, added)
-	if err != nil {
-		return fmt.Errorf("依存関係を決められませんでした: %w", err)
-	}
-	for id, deps := range plan {
-		if err := r.tasks.SetDepends(id, deps); err != nil && !errors.Is(err, docs.ErrNotOpen) {
-			return fmt.Errorf("依存関係を記録できませんでした: %w", err)
-		}
-	}
-	return nil
-}
-
 // StartRequest は未着手か失敗した要望 id を tasking にしてからタスク化を始める。
 // tasking にするところまでは済ませてから戻り、タスク化そのものの終わりは待たない。
 // 戻ったあとに要望を読めば、必ず tasking 以降の状態になっている。
@@ -274,10 +153,6 @@ func (r *Runner) StartRequest(id string) error {
 	}
 	if err != nil {
 		return err
-	}
-	// 前のタスク化が失敗したあとに本文が編集されていることがあるので、対象リポジトリを決め直させる。
-	if err := r.requests.SetRepos(id, nil); err != nil {
-		log.Printf("clear repos %s: %v", id, err)
 	}
 	r.goRun(id, r.runRequest)
 	return nil
@@ -413,93 +288,6 @@ func (r *Runner) goRun(id string, run func(string)) {
 		defer r.done(id)
 		run(id)
 	}()
-}
-
-// runRequest は tasking の要望 id の対象リポジトリを決め、要望をタスクに分け、依存関係を決めてから要望を review にする。
-// 反映していない修正指示があれば、分ける代わりに今のタスクを直す。
-// 途中で失敗したら、作りかけのタスクを消して要望を failed にする。やり直すときは最初から分け直す。
-func (r *Runner) runRequest(id string) {
-	if req, err := r.requests.Get(id); err == nil && req.PendingRevision() != "" {
-		r.runRevision(req)
-		return
-	}
-	taskIDs, questions, err := r.breakdown(id)
-	if err == nil && len(questions) > 0 {
-		// 質問があれば記録して asking にし、回答を待つ。再開は AnswerRequest から。
-		err = r.requests.AskQuestions(id, docs.StatusTasking, questions)
-		if err == nil {
-			return
-		}
-	}
-	if err == nil {
-		err = r.updateDepends(taskIDs)
-	}
-	if err != nil {
-		if r.ctx.Err() != nil {
-			return // 終了のための中断。tasking のまま残し、次の起動で続ける
-		}
-		log.Printf("tasking %s: %v", id, err)
-		r.discard(taskIDs)
-		if err := r.requests.Fail(id, docs.StatusTasking, docs.StatusFailed, err.Error()); err != nil {
-			log.Printf("tasking %s: mark as failed: %v", id, err)
-		}
-		return
-	}
-	if err := r.requests.SetStatus(id, docs.StatusTasking, docs.StatusReview); err != nil {
-		log.Printf("tasking %s: finish: %v", id, err)
-	}
-}
-
-// breakdown は要望 id の対象リポジトリを記録し、要望をタスクに分けて保存し、作ったタスクの ID を返す。
-// Breakdowner が質問を返したら、タスクは作らずに質問を返す。
-// タスクの保存に失敗したら、それまでに作ったタスクの ID をエラーと一緒に返す。
-func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
-	// 前回の起動でタスクを作ったあと review にする前に止まっていたら、作り直さない。
-	// 依存関係を決める前に止まっていた場合に備えて、依存先の無い承認待ちのタスクを増えたものとして返す。
-	existing, err := r.tasksOf(id)
-	if err != nil {
-		return nil, nil, err
-	}
-	var ids []string
-	for _, t := range existing {
-		if t.Status == docs.StatusReview && len(t.Depends) == 0 {
-			ids = append(ids, t.ID)
-		}
-	}
-	if len(existing) > 0 {
-		return ids, nil, nil
-	}
-
-	req, err := r.requests.Get(id)
-	if err != nil {
-		return nil, nil, fmt.Errorf("要望を読めませんでした: %w", err)
-	}
-	// 質問への回答のあとや、途中で止まったあとの再開では、記録済みの対象リポジトリをそのまま使う。
-	if len(req.Repos) == 0 {
-		repos, err := r.s.SelectRepos(r.ctx, req)
-		if err != nil {
-			return nil, nil, fmt.Errorf("対象リポジトリを決められませんでした: %w", err)
-		}
-		if err := r.requests.SetRepos(id, repos); err != nil {
-			return nil, nil, fmt.Errorf("対象リポジトリを記録できませんでした: %w", err)
-		}
-		req.Repos = repos
-	}
-	drafts, questions, err := r.b.Breakdown(r.ctx, req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("タスクに分けられませんでした: %w", err)
-	}
-	if len(questions) > 0 {
-		return nil, questions, nil
-	}
-	for _, d := range drafts {
-		taskID, err := r.propose(id, d)
-		if err != nil {
-			return ids, nil, err
-		}
-		ids = append(ids, taskID)
-	}
-	return ids, nil, nil
 }
 
 // runTask は working のタスク id の作業をして done にし、要望の完了を確かめる。

@@ -51,6 +51,8 @@ type Claude struct {
 type Models struct {
 	// Naming は要望の名前と slug を作るモデル。
 	Naming string `yaml:"naming"`
+	// Tasking は要望をタスクに分け、修正指示に沿って直すモデル。
+	Tasking string `yaml:"tasking"`
 }
 
 // Options は claude.New に渡す設定を返す。
@@ -87,7 +89,7 @@ func Load(path string) (Config, error) {
 			Timeout:     10 * time.Minute,
 			MaxParallel: 2,
 			UsageLog:    filepath.Join("data", "claude-usage.jsonl"),
-			Models:      Models{Naming: "haiku"},
+			Models:      Models{Naming: "haiku", Tasking: "opus"},
 		},
 	}
 
@@ -133,6 +135,9 @@ func Load(path string) (Config, error) {
 	}
 	if f.Claude.Models.Naming != "" {
 		cfg.Claude.Models.Naming = f.Claude.Models.Naming
+	}
+	if f.Claude.Models.Tasking != "" {
+		cfg.Claude.Models.Tasking = f.Claude.Models.Tasking
 	}
 	return cfg, nil
 }

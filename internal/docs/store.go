@@ -37,6 +37,12 @@ const (
 	StatusFailed = "failed"
 )
 
+// タスクの難度の値。
+const (
+	DifficultyStandard = "standard"
+	DifficultyHard     = "hard"
+)
+
 var (
 	// ErrEmptyTitle は名前が空白だけの文書を追加・編集しようとしたときのエラー。
 	ErrEmptyTitle = errors.New("title is empty")
@@ -66,6 +72,8 @@ type Item struct {
 	Depends []string `json:"depends,omitempty"`
 	// Repos は対象リポジトリの名前(フロントマターの repos)。要望には複数、タスクには1つだけ記録する。
 	Repos []string `json:"repos,omitempty"`
+	// Difficulty はタスクの難度。DifficultyStandard か DifficultyHard。要望の文書では空。
+	Difficulty string `json:"difficulty,omitempty"`
 	// Error は失敗した理由(フロントマターの error)。失敗(failed)でなければ空。
 	Error string `json:"error,omitempty"`
 }
@@ -89,6 +97,8 @@ type Detail struct {
 	Questions []Question `json:"questions"`
 	// Revisions は要望に出した修正指示。古い順。
 	Revisions []Revision `json:"revisions,omitempty"`
+	// Session は Claude との会話の ID(フロントマターの session)。タスク化を続きから始めるのに使う。
+	Session string `json:"-"`
 }
 
 // Store は dir 直下の *.md を文書として扱う。
@@ -147,7 +157,7 @@ func (s *Store) Add(title, slug, body string, extra ...Field) (Item, error) {
 	return s.add(StatusOpen, title, slug, body, extra)
 }
 
-// Propose は文書を review(承認待ち)で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
+// Propose は文書を review(承認待ち)で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。値が空のものは足さない。
 // ファイル名は「作成日時-slug.md」にする。slug は slug.Normalize で形をそろえ、使える文字が無ければエラーにする。
 // 同じ名前があれば slug の後ろに -2、-3… を付ける。
 func (s *Store) Propose(title, slug, body string, extra ...Field) (Item, error) {
@@ -174,7 +184,9 @@ func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, e
 	r := Item{Title: title, Status: status, Created: t.Format("2006-01-02 15:04")}
 	front := []string{"title: " + r.Title, "created: " + r.Created, "status: " + r.Status}
 	for _, f := range extra {
-		front = append(front, f.Key+": "+f.Value)
+		if f.Value != "" {
+			front = append(front, f.Key+": "+f.Value)
+		}
 	}
 	content, err := document{front: front, body: body}.String()
 	if err != nil {
@@ -182,6 +194,7 @@ func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, e
 	}
 	r.Request = document{front: front}.get("request")
 	r.Repos = parseList(document{front: front}.get("repos"))
+	r.Difficulty = document{front: front}.get("difficulty")
 
 	base := t.Format("20060102-150405") + "-" + sl
 	for n := 1; ; n++ {
@@ -270,11 +283,7 @@ func (s *Store) setStatus(id, from, to, reason string) error {
 		return ErrStatusChanged
 	}
 	raw.set("status", to)
-	if reason == "" {
-		raw.del("error")
-	} else {
-		raw.set("error", reason)
-	}
+	raw.setField(Field{Key: "error", Value: reason})
 	return s.write(id, raw)
 }
 
@@ -304,6 +313,18 @@ func (s *Store) SetRepos(id string, repos []string) error {
 		return err
 	}
 	raw.setList("repos", repos)
+	return s.write(id, raw)
+}
+
+// SetSession は文書に Claude との会話の ID を記録する。空なら session の行を消す。
+func (s *Store) SetSession(id, session string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, raw, err := s.readRaw(id)
+	if err != nil {
+		return err
+	}
+	raw.setField(Field{Key: "session", Value: session})
 	return s.write(id, raw)
 }
 
@@ -410,10 +431,11 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 	return Detail{
 		Item: Item{ID: id, Title: title, Status: raw.get("status"), Created: raw.get("created"),
 			Request: raw.get("request"), Depends: parseList(raw.get("depends")),
-			Repos: parseList(raw.get("repos")), Error: raw.get("error")},
+			Repos: parseList(raw.get("repos")), Error: raw.get("error"), Difficulty: raw.get("difficulty")},
 		Body:      raw.body,
 		Questions: raw.questions,
 		Revisions: raw.revisions,
+		Session:   raw.get("session"),
 	}, raw, nil
 }
 

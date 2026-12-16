@@ -24,7 +24,7 @@ func TestMain(m *testing.M) {
 	switch mode {
 	case "ok": // 引数と標準入力をそのまま答えに入れて返す
 		in, _ := io.ReadAll(os.Stdin)
-		answer, _ := json.Marshal(map[string]any{"args": os.Args[1:], "prompt": string(in)})
+		answer, _ := json.Marshal(map[string]any{"args": os.Args[1:], "prompt": string(in), "no_memory": os.Getenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY")})
 		fmt.Printf(`{"subtype":"success","is_error":false,"session_id":"s1","total_cost_usd":0.5,"usage":{"input_tokens":1,"cache_creation_input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4},"structured_output":%s}`, answer)
 	case "api-error":
 		fmt.Print(`{"subtype":"success","is_error":true,"result":"model not found","session_id":"s2"}`)
@@ -47,8 +47,9 @@ func TestMain(m *testing.M) {
 }
 
 type echo struct {
-	Args   []string `json:"args"`
-	Prompt string   `json:"prompt"`
+	Args     []string `json:"args"`
+	Prompt   string   `json:"prompt"`
+	NoMemory string   `json:"no_memory"`
 }
 
 func newFake(t *testing.T, mode string, o Options) *Client {
@@ -78,6 +79,9 @@ func TestRun(t *testing.T) {
 	c := newFake(t, "ok", Options{UsageLog: logPath})
 	var out echo
 	res, err := c.Run(context.Background(), req(), &out)
+	if out.NoMemory != "1" {
+		t.Errorf("auto memory should be disabled: %q", out.NoMemory)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +131,17 @@ func TestRunErrors(t *testing.T) {
 	}
 	if _, err := New(Options{Command: "no-such-claude-command"}); err == nil {
 		t.Error("New should fail when the command is missing")
+	}
+}
+
+func TestIsSessionNotFound(t *testing.T) {
+	_, err := newFake(t, "crash", Options{}).Run(context.Background(), req(), &echo{})
+	if !IsSessionNotFound(err) {
+		t.Errorf("err = %v", err)
+	}
+	_, err = newFake(t, "api-error", Options{}).Run(context.Background(), req(), &echo{})
+	if IsSessionNotFound(err) || IsSessionNotFound(nil) {
+		t.Errorf("api error should not match: %v", err)
 	}
 }
 

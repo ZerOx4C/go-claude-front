@@ -16,6 +16,7 @@ import (
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
+	"go-claude-front/internal/tasking"
 	"go-claude-front/web"
 )
 
@@ -37,21 +38,21 @@ func main() {
 	}
 
 	// Claude を使う設定なら、コマンドが無いことに起動した時点で気づけるようにする。
-	// TODO: 対象リポジトリ、タスク化、依存関係、作業はまだ仮のもので、Claude を呼ばない。
+	// TODO: タスクの作業はまだ仮のもので、Claude を呼ばない。
 	var namer naming.Namer = naming.FirstLine{}
+	var planner pipeline.Planner = pipeline.DummyPlanner{Delay: 5 * time.Second}
 	if cfg.Claude.Enabled {
 		client, err := claude.New(cfg.Claude.Options())
 		if err != nil {
 			log.Fatal(err)
 		}
 		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
+		planner = tasking.Planner{Runner: client, Model: cfg.Claude.Models.Tasking, Workspace: cfg.WorkspaceDir}
 	}
 
 	reqStore := docs.NewStore(cfg.RequestsDir)
 	taskStore := docs.NewStore(cfg.TasksDir)
-	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
-		pipeline.DummyRepoSelector{}, pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyReviser{Delay: 5 * time.Second},
-		pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
+	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore, planner, pipeline.DummyWorker{Delay: 5 * time.Second})
 	if err := runner.Resume(); err != nil {
 		log.Fatalf("resume pipeline: %v", err)
 	}

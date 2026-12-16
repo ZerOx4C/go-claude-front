@@ -73,6 +73,15 @@ func (d *document) del(key string) {
 	d.front = front
 }
 
+// setField はフロントマターの f.Key の値を f.Value にする。値が空なら f.Key の行を消す。
+func (d *document) setField(f Field) {
+	if f.Value == "" {
+		d.del(f.Key)
+		return
+	}
+	d.set(f.Key, f.Value)
+}
+
 // setList はフロントマターの key の値を list にする。list が空なら key の行を消す。
 func (d *document) setList(key string, list []string) {
 	if len(list) == 0 {
