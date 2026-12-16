@@ -35,8 +35,8 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.75rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
 .panel-actions { display: flex; gap: 0.4rem; }
 
-/* ボタンから開くメニュー。popovertarget のボタンを基準に、その下へ右端をそろえて出す。入りきらなければ上に出す。 */
-.menu { position-area: bottom span-left; position-try-fallbacks: flip-block; inset: auto; margin: 0.25rem 0; padding: 0.3rem; min-width: 9rem; max-width: min(20rem, 90vw); max-height: 80vh; overflow-y: auto; border: 1px solid #999; border-radius: 8px; background: #fff; color: inherit; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
+/* ボタンから開くメニュー。popovertarget のボタンを基準に、その下へ右端をそろえて出す。下より上が広ければ上に出す。高さは出す側の空きまでにして、あふれる分はスクロールする。 */
+.menu { position-area: bottom span-left; position-try-fallbacks: flip-block; position-try-order: most-height; inset: auto; margin: 0.25rem 0; padding: 0.3rem; min-width: 9rem; max-width: min(20rem, 90vw); max-height: calc(100% - 0.5rem); box-sizing: border-box; overflow-y: auto; border: 1px solid #999; border-radius: 8px; background: #fff; color: inherit; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
 .menu button, .menu label { display: flex; justify-content: flex-start; align-items: center; gap: 0.5rem; width: 100%; box-sizing: border-box; padding: 0.35rem 0.5rem; border: none; border-radius: 5px; background: none; cursor: pointer; }
 .menu button:hover, .menu label:hover { background: #eef2f9; }
 .menu input { flex: none; width: auto; margin: 0; }
