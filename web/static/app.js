@@ -297,7 +297,11 @@ class DetailView {
     el.body.hidden = false;
     applyStatus(el.status, d.status);
     el.created.textContent = d.created ? "作成 " + d.created : "";
-    el.body.textContent = d.body;
+    // タスクの本文は、サーバーが Markdown から作った安全な HTML で出す。要望の本文は書かれたまま見せる。
+    const formatted = this.kind === KINDS.task && d.bodyHtml !== undefined;
+    el.body.classList.toggle("markdown", formatted);
+    if (formatted) el.body.innerHTML = d.bodyHtml;
+    else el.body.textContent = d.body;
     el.error.hidden = true;
     this.renderLinks();
     this.renderQuestions();

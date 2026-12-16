@@ -75,12 +75,35 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 
 
 .detail-meta { margin: 0; color: #555; font-size: 0.9rem; display: flex; align-items: center; gap: 0.5rem; }
-/* 本文は Markdown を描画せず、書かれたまま見せる。 */
+/* 要望の本文は書かれたまま見せる。タスクの本文は Markdown を整形し、.markdown を付けて見せる。 */
 .detail-body { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
 /* 要望とタスクを繋ぐリンク。見出しの右に、リンクを左揃えで縦に並べる。見出しが何行あっても、リンクの左端をそろえる。 */
 .detail-links { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.5rem; color: #555; font-size: 0.9rem; }
 .detail-links-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; }
 .detail-body:empty::before { content: "本文はありません。"; color: #888; }
+
+/* Markdown を整形した本文。長いコードと幅の広い表は、その中だけを横にスクロールさせる。 */
+.markdown { white-space: normal; line-height: 1.6; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :is(p, ul, ol, pre, blockquote, table) { margin: 0.6rem 0; }
+.markdown :is(h1, h2, h3, h4, h5, h6) { display: block; margin: 1.2rem 0 0.5rem; line-height: 1.4; }
+.markdown h1 { font-size: 1.25rem; }
+.markdown h2 { font-size: 1.1rem; padding-bottom: 0.2rem; border-bottom: 1px solid #ddd; }
+.markdown h3 { font-size: 1rem; }
+.markdown :is(h4, h5, h6) { font-size: 0.9rem; }
+.markdown :is(ul, ol) { padding-left: 1.6rem; }
+.markdown li > :is(ul, ol) { margin: 0.1rem 0; }
+.markdown code { padding: 0.1rem 0.3rem; border-radius: 4px; background: #ececec; font-family: Consolas, Menlo, monospace, sans-serif; font-size: 0.9em; }
+.markdown pre { padding: 0.6rem 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #f1f1f1; overflow-x: auto; overflow-wrap: normal; line-height: 1.45; }
+.markdown pre code { padding: 0; background: none; }
+.markdown blockquote { padding: 0.1rem 0.75rem; border-left: 3px solid #ccc; color: #555; }
+.markdown table { display: block; width: fit-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; overflow-wrap: break-word; }
+.markdown :is(th, td) { min-width: 3rem; padding: 0.3rem 0.6rem; border: 1px solid #ccc; }
+.markdown th { background: #f0f0f0; }
+.markdown hr { margin: 1rem 0; border: none; border-top: 1px solid #ccc; }
+.markdown li > input { width: auto; margin: 0 0.3rem 0 0; }
+.markdown .raw-html { white-space: pre-wrap; }
 
 /* 質問の欄。本文の下に出す。 */
 .questions { display: flex; flex-direction: column; gap: 0.75rem; }

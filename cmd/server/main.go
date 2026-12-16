@@ -23,6 +23,7 @@ import (
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
+	"go-claude-front/internal/markdown"
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
 	"go-claude-front/internal/tasking"
@@ -180,7 +181,7 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
-	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore))
+	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, plainView))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
 	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
 		body, ok := decodeBody(w, r)
@@ -239,13 +240,13 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 		writeJSON(w, http.StatusOK, d)
 	})
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
-	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, runner.AnswerRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, runner.AnswerTask))
+	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, plainView, runner.AnswerRequest))
+	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, taskView, runner.AnswerTask))
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
-	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, runner.StartRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, runner.RetryTask))
+	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, plainView, runner.StartRequest))
+	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, taskView, runner.RetryTask))
 	// 承認待ちの要望を承認するか、修正指示 {"instruction": "..."} を出す。
-	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, runner.Approve))
+	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, plainView, runner.Approve))
 	mux.HandleFunc("POST /api/requests/{id}/revise", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Instruction string `json:"instruction"`
@@ -254,7 +255,7 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		startHandler(reqStore, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
+		startHandler(reqStore, plainView, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
 	})
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
@@ -272,7 +273,7 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 	})
 	// タスクは見るのと、承認待ち・未着手・失敗のものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
-	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
+	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore, taskView))
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		task, err := taskStore.Get(id)
@@ -344,14 +345,35 @@ func listHandler(s *docs.Store) http.HandlerFunc {
 	}
 }
 
-func getHandler(s *docs.Store) http.HandlerFunc {
+// view は文書の詳細を、応答の JSON にする値に変える。
+type view func(docs.Detail) any
+
+// plainView は文書をそのまま返す。
+func plainView(d docs.Detail) any { return d }
+
+// taskView はタスクに、本文の Markdown を整形した HTML を添える。整形できなければ添えず、画面は本文を書かれたまま出す。
+func taskView(d docs.Detail) any {
+	out := struct {
+		docs.Detail
+		BodyHTML *string `json:"bodyHtml,omitempty"`
+	}{Detail: d}
+	html, err := markdown.ToHTML(d.Body)
+	if err != nil {
+		log.Printf("render %s: %v", d.ID, err)
+		return out
+	}
+	out.BodyHTML = &html
+	return out
+}
+
+func getHandler(s *docs.Store, v view) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d, err := s.Get(r.PathValue("id"))
 		if err != nil {
 			writeStoreError(w, "get", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, d)
+		writeJSON(w, http.StatusOK, v(d))
 	}
 }
 
@@ -367,7 +389,7 @@ func deleteHandler(s *docs.Store) http.HandlerFunc {
 
 // answerHandler は回答を受け取って answer に渡し、回答を記録したあとの文書を返す。
 // 受け取る JSON は {"answers": {"質問の番号": {"selected": [...], "text": "..."}}}。
-func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error) http.HandlerFunc {
+func answerHandler(s *docs.Store, v view, answer func(string, map[int]docs.Answer) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Answers map[int]docs.Answer `json:"answers"`
@@ -386,12 +408,12 @@ func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error
 			writeStoreError(w, "get", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, d)
+		writeJSON(w, http.StatusOK, v(d))
 	}
 }
 
 // startHandler は start で文書を次の状態に進め、進めたあとの文書を返す。
-func startHandler(s *docs.Store, start func(string) error) http.HandlerFunc {
+func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		err := start(id)
@@ -408,7 +430,7 @@ func startHandler(s *docs.Store, start func(string) error) http.HandlerFunc {
 			writeStoreError(w, "get", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, d)
+		writeJSON(w, http.StatusOK, v(d))
 	}
 }
 
