@@ -67,35 +67,36 @@ const questionsMarker = "<!-- go-claude-front:questions -->"
 // questionsHeader は質問の欄の見出しと説明。サブエージェントや人が文書を読んだときに、欄の意味が分かるようにする。
 const questionsHeader = "## 質問\n\nタスク化や作業の途中で出た質問と、その回答。go-claude-front が書き換えるので、手で直さない。\n"
 
-// splitQuestions は本文の後ろの質問の欄を取り出す。欄が無ければ質問は nil を返す。
-func splitQuestions(s string) (body string, qs []Question, err error) {
-	before, after, ok := strings.Cut(s, questionsMarker)
+// splitSection は s の marker の行から後ろの欄を取り出し、その中の YAML を out に読み込む。marker より前を返す。
+// 欄が無ければ s をそのまま返し、out は書き換えない。
+func splitSection(s, marker string, out any) (string, error) {
+	before, after, ok := strings.Cut(s, marker)
 	if !ok {
-		return s, nil, nil
+		return s, nil
 	}
-	// 欄の中の最初の ```yaml から次の ``` までを質問の一覧として読む。
+	// 欄の中の最初の ```yaml から次の ``` までを読む。
 	_, rest, ok := strings.Cut(after, "```yaml\n")
 	if !ok {
-		return before, nil, nil
+		return before, nil
 	}
 	block, _, ok := strings.Cut(rest, "\n```")
 	if !ok {
-		return "", nil, errors.New("questions: closing ``` not found")
+		return "", fmt.Errorf("%s: closing ``` not found", marker)
 	}
-	if err := yaml.Unmarshal([]byte(block), &qs); err != nil {
-		return "", nil, fmt.Errorf("questions: %w", err)
+	if err := yaml.Unmarshal([]byte(block), out); err != nil {
+		return "", fmt.Errorf("%s: %w", marker, err)
 	}
-	return before, qs, nil
+	return before, nil
 }
 
-// formatQuestions は質問の欄を文字列にする。質問が無ければ空文字を返す。
-func formatQuestions(qs []Question) (string, error) {
-	if len(qs) == 0 {
+// formatSection は list を YAML で書いた欄を文字列にする。list が空なら空文字を返す。
+func formatSection[T any](marker, header string, list []T) (string, error) {
+	if len(list) == 0 {
 		return "", nil
 	}
-	data, err := yaml.Marshal(qs)
+	data, err := yaml.Marshal(list)
 	if err != nil {
 		return "", err
 	}
-	return questionsMarker + "\n" + questionsHeader + "\n```yaml\n" + string(data) + "```\n", nil
+	return marker + "\n" + header + "\n```yaml\n" + string(data) + "```\n", nil
 }

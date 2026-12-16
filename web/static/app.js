@@ -1,7 +1,7 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗" };
 
 // タスク化中の要望か作業中のタスクがあるあいだ、一覧を読み直す間隔(ミリ秒)。
 const POLL_INTERVAL = 1000;
@@ -13,10 +13,10 @@ const FILTER_PRESETS = [
   { label: "完了", has: (status) => status === "done" },
 ];
 
-// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手か失敗なら削除できる。
+// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手か失敗なら削除でき、タスクは承認待ちでも削除できる。
 const KINDS = {
-  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "tasked", "done"] },
-  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["open", "working", "asking", "failed", "done"] },
+  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "review", "tasked", "done"] },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "asking", "failed", "done"] },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -36,7 +36,7 @@ async function api(url, options) {
   return res.status === 204 ? null : res.json();
 }
 
-// 編集・削除できる状態なら true を返す。
+// 編集できる状態なら true を返す。
 function isEditable(status) {
   return status === "open" || status === "failed";
 }
@@ -233,11 +233,18 @@ class DetailView {
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
       failure: $("detail-failure"), start: $("detail-start"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
+      approve: $("detail-approve"), review: $("review"), revisionList: $("revision-list"), revisionInput: $("revision-input"),
+      revisionText: $("revision-text"), revisionError: $("revision-error"), reviseButton: $("revise-button"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
-    this.el.start.addEventListener("click", () => this.start());
+    this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
+    this.el.approve.addEventListener("click", () => this.approve());
+    this.el.review.addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.revise();
+    });
     this.el.questions.addEventListener("submit", (e) => {
       e.preventDefault();
       this.answer();
@@ -262,6 +269,8 @@ class DetailView {
     el.links.hidden = true;
     el.failure.hidden = true;
     el.start.hidden = true;
+    el.approve.hidden = true;
+    el.review.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
     showError(el.error, message);
@@ -287,12 +296,13 @@ class DetailView {
     el.error.hidden = true;
     this.renderLinks();
     this.renderQuestions();
+    this.renderReview();
     el.failure.hidden = !d.error;
     el.failure.textContent = "失敗した理由: " + d.error;
-    // 編集と削除は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
+    // 編集は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
     const editable = isEditable(d.status);
     el.edit.hidden = !(editable && this.kind.editable);
-    el.del.hidden = !editable;
+    el.del.hidden = !(editable || (d.status === "review" && this.kind === KINDS.task));
     // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
     const failed = d.status === "failed";
     el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
@@ -371,17 +381,61 @@ class DetailView {
     }
   }
 
-  async start() {
-    this.el.start.disabled = true;
+  // 出した修正指示を並べる。承認待ちの要望なら、指示の入力欄と承認のボタンも出す。
+  renderReview() {
+    const d = this.detail;
+    const el = this.el;
+    const reviewing = d.status === "review" && this.kind === KINDS.request;
+    const revisions = d.revisions || [];
+    // 反映できなかった指示は、直して出し直せるように入力欄へ戻す。
+    const last = revisions.at(-1);
+    this.unapplied = reviewing && last && !last.applied ? last.instruction : "";
+    const listed = this.unapplied ? revisions.slice(0, -1) : revisions;
+    el.review.hidden = !reviewing && listed.length === 0;
+    el.revisionList.hidden = listed.length === 0;
+    el.revisionList.replaceChildren(...listed.map((r) => {
+      const li = document.createElement("li");
+      li.textContent = r.instruction;
+      return li;
+    }));
+    el.revisionInput.hidden = !reviewing;
+    el.revisionText.value = this.unapplied;
+    el.revisionError.hidden = true;
+    el.approve.hidden = !reviewing;
+  }
+
+  // 文書を次の状態に進める API を呼び、進んだあとの表示にする。失敗したら errorEl に message と理由を出す。
+  async advance(button, path, message, body = {}, errorEl = this.el.error) {
+    button.disabled = true;
     try {
-      this.detail = await api(docURL(this.kind, this.detail.id) + "/start", { method: "POST" });
+      this.detail = await api(docURL(this.kind, this.detail.id) + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
       this.render();
       await loadAll();
     } catch (e) {
-      showError(this.el.error, "始められませんでした: " + e.message);
+      showError(errorEl, message + ": " + e.message);
     } finally {
-      this.el.start.disabled = false;
+      button.disabled = false;
     }
+  }
+
+  async approve() {
+    const draft = this.el.revisionText.value.trim();
+    if (draft !== "" && draft !== this.unapplied && !confirm("書きかけの修正指示は送られません。承認しますか？")) return;
+    await this.advance(this.el.approve, "/approve", "承認できませんでした");
+  }
+
+  async revise() {
+    const instruction = this.el.revisionText.value;
+    if (instruction.trim() === "") {
+      showError(this.el.revisionError, "修正指示を入力してください。");
+      this.el.revisionText.focus();
+      return;
+    }
+    await this.advance(this.el.reviseButton, "/revise", "送れませんでした", { instruction }, this.el.revisionError);
   }
 
   async remove() {

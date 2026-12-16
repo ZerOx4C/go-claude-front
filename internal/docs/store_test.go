@@ -222,10 +222,10 @@ func TestRepos(t *testing.T) {
 func TestFail(t *testing.T) {
 	s := NewStore(t.TempDir())
 	it, _ := s.Add("要望", "test-slug", "本文")
-	if err := s.Fail(it.ID, StatusTasking, "x"); !errors.Is(err, ErrStatusChanged) {
+	if err := s.Fail(it.ID, StatusTasking, StatusFailed, "x"); !errors.Is(err, ErrStatusChanged) {
 		t.Fatalf("Fail from wrong status err = %v", err)
 	}
-	if err := s.Fail(it.ID, StatusOpen, "理由: 1行目\n---\n3行目"); err != nil {
+	if err := s.Fail(it.ID, StatusOpen, StatusFailed, "理由: 1行目\n---\n3行目"); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := s.Get(it.ID); d.Status != StatusFailed || d.Error != "理由: 1行目 --- 3行目" || d.Body != "本文" {
@@ -244,7 +244,7 @@ func TestFail(t *testing.T) {
 	if d, _ := s.Get(it.ID); d.Error != "" {
 		t.Fatalf("after restart = %+v", d)
 	}
-	s.Fail(it.ID, StatusTasking, "x")
+	s.Fail(it.ID, StatusTasking, StatusFailed, "x")
 	if err := s.Delete(it.ID); err != nil {
 		t.Fatal(err)
 	}

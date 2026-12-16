@@ -79,7 +79,7 @@ func setupWith(t *testing.T, b Breakdowner, w Worker, p Planner) env {
 		tasks: docs.NewStore(filepath.Join(dir, "tasks")),
 		done:  make(chan string, 16),
 	}
-	e.r = NewRunner(context.Background(), e.reqs, e.tasks, DummyRepoSelector{}, b, w, p)
+	e.r = NewRunner(context.Background(), e.reqs, e.tasks, DummyRepoSelector{}, b, DummyReviser{}, w, p)
 	e.r.done = func(id string) { e.done <- id }
 	return e
 }
@@ -105,6 +105,14 @@ func (e env) status(t *testing.T, s *docs.Store, id string) string {
 	return d.Status
 }
 
+// approve は要望 id を承認する。
+func (e env) approve(t *testing.T, id string) {
+	t.Helper()
+	if err := e.r.Approve(id); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRequestFlowsToDone(t *testing.T) {
 	e := setup(t, quickBreakdowner{Delay: 50 * time.Millisecond}, quickWorker{Delay: 50 * time.Millisecond})
 	req, err := e.reqs.Add("要望A", "test-slug", "本文A")
@@ -128,6 +136,13 @@ func TestRequestFlowsToDone(t *testing.T) {
 	if task.Title != "要望A" || task.Body != "本文A" || task.Request != req.ID {
 		t.Fatalf("task = %+v", task)
 	}
+	// 再生モードでも、承認するまでは始めない。
+	e.r.Schedule()
+	if e.status(t, e.tasks, task.ID) != docs.StatusReview || e.status(t, e.reqs, req.ID) != docs.StatusReview {
+		t.Fatalf("task = %q, request = %q", e.status(t, e.tasks, task.ID), e.status(t, e.reqs, req.ID))
+	}
+	e.approve(t, req.ID)
+	task, _ = e.tasks.Get(task.ID)
 	if task.Status != docs.StatusWorking || e.status(t, e.reqs, req.ID) != docs.StatusTasked {
 		t.Fatalf("task = %q, request = %q", task.Status, e.status(t, e.reqs, req.ID))
 	}
@@ -147,7 +162,9 @@ func TestRequestDoneOnlyWhenAllTasksDone(t *testing.T) {
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.wait(t, 3) // タスク化と、失敗する作業2件
+	e.wait(t, 1) // タスク化
+	e.approve(t, req.ID)
+	e.wait(t, 2) // 失敗する作業2件
 
 	list, _ := e.tasks.List()
 	if len(list) != 2 {
@@ -196,7 +213,9 @@ func TestBreakdownFailure(t *testing.T) {
 	if err := e.r.StartRequest(req.ID); err != nil {
 		t.Fatal(err)
 	}
-	e.wait(t, 2)
+	e.wait(t, 1)
+	e.approve(t, req.ID)
+	e.wait(t, 1)
 	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusDone || d.Error != "" {
 		t.Fatalf("request after retry = %+v", d)
 	}
@@ -262,28 +281,34 @@ func TestRetryTask(t *testing.T) {
 
 func TestResume(t *testing.T) {
 	e := setup(t, quickBreakdowner{}, quickWorker{})
-	// タスクは作ったが tasked にする前に止まった要望。
+	// タスクは作ったが review にする前に止まった要望。
 	reqC, _ := e.reqs.Add("要望C", "test-slug", "")
 	e.reqs.SetStatus(reqC.ID, docs.StatusOpen, docs.StatusTasking)
-	e.tasks.Add("要望C", "test-slug", "", docs.Field{Key: "request", Value: reqC.ID})
+	e.tasks.Propose("要望C", "test-slug", "", docs.Field{Key: "request", Value: reqC.ID})
 	// 作業の途中で止まったタスク。
 	reqD, _ := e.reqs.Add("要望D", "test-slug", "")
 	e.reqs.SetStatus(reqD.ID, docs.StatusOpen, docs.StatusTasking)
 	e.reqs.SetStatus(reqD.ID, docs.StatusTasking, docs.StatusTasked)
 	taskD, _ := e.tasks.Add("要望D", "test-slug", "", docs.Field{Key: "request", Value: reqD.ID})
 	e.tasks.SetStatus(taskD.ID, docs.StatusOpen, docs.StatusWorking)
+	// 承認の途中で、タスクを open にする前に止まった要望。
+	reqE, _ := e.reqs.Add("要望E", "test-slug", "")
+	e.reqs.SetStatus(reqE.ID, docs.StatusOpen, docs.StatusTasked)
+	e.tasks.Propose("要望E", "test-slug", "", docs.Field{Key: "request", Value: reqE.ID})
 
 	if err := e.r.Resume(); err != nil {
 		t.Fatal(err)
 	}
-	e.wait(t, 3) // 要望C のタスク化、要望C のタスクの作業、要望D のタスクの作業
+	e.wait(t, 3) // 要望C のタスク化、要望D のタスクの作業、要望E のタスクの作業
+	e.approve(t, reqC.ID)
+	e.wait(t, 1) // 要望C のタスクの作業
 
-	for _, id := range []string{reqC.ID, reqD.ID} {
+	for _, id := range []string{reqC.ID, reqD.ID, reqE.ID} {
 		if s := e.status(t, e.reqs, id); s != docs.StatusDone {
 			t.Fatalf("%s status = %q", id, s)
 		}
 	}
-	if list, _ := e.tasks.List(); len(list) != 2 {
+	if list, _ := e.tasks.List(); len(list) != 3 {
 		t.Fatalf("tasks = %+v", list)
 	}
 }
@@ -326,7 +351,9 @@ func TestDummyAsksThenFinishes(t *testing.T) {
 	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasking {
 		t.Fatalf("status after all answered = %q", s)
 	}
-	e.wait(t, 2) // タスク化の再開と、タスクの作業(質問まで)
+	e.wait(t, 1) // タスク化の再開
+	e.approve(t, req.ID)
+	e.wait(t, 1) // タスクの作業(質問まで)
 
 	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasked {
 		t.Fatalf("request status = %q", s)
@@ -380,7 +407,7 @@ func TestReposRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
-	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusTasked || !slices.Equal(d.Repos, want) {
+	if d, _ := e.reqs.Get(req.ID); d.Status != docs.StatusReview || !slices.Equal(d.Repos, want) {
 		t.Fatalf("request after answer = %+v", d)
 	}
 	list, _ := e.tasks.List()
@@ -427,7 +454,9 @@ func TestResumeAnsweredAsking(t *testing.T) {
 	if err := e.r.Resume(); err != nil {
 		t.Fatal(err)
 	}
-	e.wait(t, 2) // 回答済みの要望のタスク化と、そのタスクの作業
+	e.wait(t, 1) // 回答済みの要望のタスク化
+	e.approve(t, answered.ID)
+	e.wait(t, 1) // そのタスクの作業
 	if s := e.status(t, e.reqs, answered.ID); s != docs.StatusDone {
 		t.Fatalf("answered status = %q", s)
 	}
@@ -468,6 +497,7 @@ func TestPausedThenPlayFollowsDepends(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.wait(t, 1) // タスク化
+	e.approve(t, req.ID)
 
 	// 一時停止モードなので、タスクは未着手のまま。2件目は1件目に依存する。
 	list, _ := e.tasks.List()
@@ -507,6 +537,7 @@ func TestPauseStopsStartingNewTasks(t *testing.T) {
 	req, _ := e.reqs.Add("要望", "test-slug", "")
 	e.r.StartRequest(req.ID)
 	e.wait(t, 1)
+	e.approve(t, req.ID)
 	list, _ := e.tasks.List()
 	first, second := list[1], list[0]
 

@@ -23,7 +23,9 @@ const (
 	StatusOpen = "open"
 	// StatusTasking は要望をタスクに分けている最中。
 	StatusTasking = "tasking"
-	// StatusTasked は要望をタスクに分け終えた状態。
+	// StatusReview は承認待ち。要望をタスクに分け終え、利用者の承認か修正指示を待っている。そのタスクもこの状態になる。
+	StatusReview = "review"
+	// StatusTasked は要望のタスクが承認された状態。
 	StatusTasked = "tasked"
 	// StatusWorking はタスクの作業中。
 	StatusWorking = "working"
@@ -73,12 +75,20 @@ func (it Item) Editable() bool {
 	return it.Status == StatusOpen || it.Status == StatusFailed
 }
 
+// Deletable は削除できる状態なら true を返す。編集できるもののほか、承認待ちのタスクも消せる。
+// 承認待ちの要望は、タスクが残ってしまうので消せない。
+func (it Item) Deletable() bool {
+	return it.Editable() || it.Status == StatusReview && it.Request != ""
+}
+
 // Detail は文書1件の見出し情報と本文。
 type Detail struct {
 	Item
 	Body string `json:"body"`
 	// Questions は文書に記録した質問。回答済みのものも含む。
 	Questions []Question `json:"questions"`
+	// Revisions は要望に出した修正指示。古い順。
+	Revisions []Revision `json:"revisions,omitempty"`
 }
 
 // Store は dir 直下の *.md を文書として扱う。
@@ -132,10 +142,19 @@ func ReposField(repos ...string) Field {
 	return Field{Key: "repos", Value: formatList(repos)}
 }
 
-// Add は文書を open で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
+// Add は文書を open で保存し、保存したものを返す。書き方は Propose と同じ。
+func (s *Store) Add(title, slug, body string, extra ...Field) (Item, error) {
+	return s.add(StatusOpen, title, slug, body, extra)
+}
+
+// Propose は文書を review(承認待ち)で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。
 // ファイル名は「作成日時-slug.md」にする。slug は slug.Normalize で形をそろえ、使える文字が無ければエラーにする。
 // 同じ名前があれば slug の後ろに -2、-3… を付ける。
-func (s *Store) Add(title, rawSlug, body string, extra ...Field) (Item, error) {
+func (s *Store) Propose(title, slug, body string, extra ...Field) (Item, error) {
+	return s.add(StatusReview, title, slug, body, extra)
+}
+
+func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return Item{}, err
@@ -152,7 +171,7 @@ func (s *Store) Add(title, rawSlug, body string, extra ...Field) (Item, error) {
 		return Item{}, err
 	}
 	t := s.now()
-	r := Item{Title: title, Status: StatusOpen, Created: t.Format("2006-01-02 15:04")}
+	r := Item{Title: title, Status: status, Created: t.Format("2006-01-02 15:04")}
 	front := []string{"title: " + r.Title, "created: " + r.Created, "status: " + r.Status}
 	for _, f := range extra {
 		front = append(front, f.Key+": "+f.Value)
@@ -214,12 +233,16 @@ func (s *Store) Update(id, title, body string) (Detail, error) {
 	return d, nil
 }
 
-// Delete は未着手か失敗した文書のファイルを消す。
+// Delete は文書のファイルを消す。Deletable でなければ ErrNotOpen を返す。
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, _, err := s.readEditable(id); err != nil {
+	d, _, err := s.readRaw(id)
+	if err != nil {
 		return err
+	}
+	if !d.Deletable() {
+		return ErrNotOpen
 	}
 	return os.Remove(s.path(id))
 }
@@ -230,10 +253,10 @@ func (s *Store) SetStatus(id, from, to string) error {
 	return s.setStatus(id, from, to, "")
 }
 
-// Fail は文書のステータスが from のときだけ failed にし、理由 reason を1行にして記録する。
+// Fail は処理の失敗を記録する。文書のステータスが from のときだけ to にし、理由 reason を1行にして記録する。
 // from と違えば ErrStatusChanged を返す。
-func (s *Store) Fail(id, from, reason string) error {
-	return s.setStatus(id, from, StatusFailed, strings.Join(strings.Fields(reason), " "))
+func (s *Store) Fail(id, from, to, reason string) error {
+	return s.setStatus(id, from, to, strings.Join(strings.Fields(reason), " "))
 }
 
 func (s *Store) setStatus(id, from, to, reason string) error {
@@ -255,7 +278,7 @@ func (s *Store) setStatus(id, from, to, reason string) error {
 	return s.write(id, raw)
 }
 
-// SetDepends は未着手の文書の依存先を deps にする。deps が空なら depends の行を消す。
+// SetDepends は承認待ちか未着手の文書の依存先を deps にする。deps が空なら depends の行を消す。
 // 作業を始めたあとの文書は書き換えず、ErrNotOpen を返す。
 func (s *Store) SetDepends(id string, deps []string) error {
 	s.mu.Lock()
@@ -264,7 +287,7 @@ func (s *Store) SetDepends(id string, deps []string) error {
 	if err != nil {
 		return err
 	}
-	if d.Status != StatusOpen {
+	if d.Status != StatusOpen && d.Status != StatusReview {
 		return ErrNotOpen
 	}
 	raw.setList("depends", deps)
@@ -390,6 +413,7 @@ func (s *Store) readRaw(id string) (Detail, document, error) {
 			Repos: parseList(raw.get("repos")), Error: raw.get("error")},
 		Body:      raw.body,
 		Questions: raw.questions,
+		Revisions: raw.revisions,
 	}, raw, nil
 }
 

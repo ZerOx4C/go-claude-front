@@ -50,7 +50,8 @@ func main() {
 	reqStore := docs.NewStore(cfg.RequestsDir)
 	taskStore := docs.NewStore(cfg.TasksDir)
 	runner := pipeline.NewRunner(context.Background(), reqStore, taskStore,
-		pipeline.DummyRepoSelector{}, pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
+		pipeline.DummyRepoSelector{}, pipeline.DummyBreakdowner{Delay: 5 * time.Second}, pipeline.DummyReviser{Delay: 5 * time.Second},
+		pipeline.DummyWorker{Delay: 5 * time.Second}, pipeline.DummyPlanner{})
 	if err := runner.Resume(); err != nil {
 		log.Fatalf("resume pipeline: %v", err)
 	}
@@ -121,6 +122,18 @@ func main() {
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
 	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, runner.StartRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, runner.RetryTask))
+	// 承認待ちの要望を承認するか、修正指示 {"instruction": "..."} を出す。
+	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, runner.Approve))
+	mux.HandleFunc("POST /api/requests/{id}/revise", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Instruction string `json:"instruction"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		startHandler(reqStore, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
+	})
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
 	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +148,7 @@ func main() {
 		runner.SetPlaying(in.Playing)
 		writeJSON(w, http.StatusOK, runnerState{Playing: runner.Playing()})
 	})
-	// タスクは見るのと、未着手か失敗したものを消すのだけ。編集はできない。
+	// タスクは見るのと、承認待ち・未着手・失敗のものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore))
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -224,13 +237,13 @@ func answerHandler(s *docs.Store, answer func(string, map[int]docs.Answer) error
 	}
 }
 
-// startHandler は start で処理を始め、始めたあとの文書を返す。
+// startHandler は start で文書を次の状態に進め、進めたあとの文書を返す。
 func startHandler(s *docs.Store, start func(string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		err := start(id)
 		if errors.Is(err, docs.ErrStatusChanged) {
-			http.Error(w, "この状態からは始められません", http.StatusConflict)
+			http.Error(w, "状態が変わっていたため、実行できませんでした", http.StatusConflict)
 			return
 		}
 		if err != nil {
@@ -269,6 +282,10 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, naming.ErrEmpty), errors.Is(err, docs.ErrEmptyTitle):
 		http.Error(w, "内容を入力してください", http.StatusBadRequest)
+	case errors.Is(err, docs.ErrEmptyRevision):
+		http.Error(w, "修正指示を入力してください", http.StatusBadRequest)
+	case errors.Is(err, pipeline.ErrNoTasks):
+		http.Error(w, "タスクが1件もありません", http.StatusConflict)
 	case errors.Is(err, docs.ErrNotFound):
 		http.Error(w, "見つかりません", http.StatusNotFound)
 	case errors.Is(err, docs.ErrInvalidAnswer):
@@ -276,7 +293,7 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 	case errors.Is(err, docs.ErrNotAsking), errors.Is(err, docs.ErrStatusChanged):
 		http.Error(w, "質問中ではありません", http.StatusConflict)
 	case errors.Is(err, docs.ErrNotOpen):
-		http.Error(w, "未着手か失敗したものだけを編集・削除できます", http.StatusConflict)
+		http.Error(w, "この状態では編集・削除できません", http.StatusConflict)
 	default:
 		log.Printf("%s: %v", op, err)
 		http.Error(w, "サーバーでエラーが起きました", http.StatusInternalServerError)

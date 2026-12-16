@@ -1,10 +1,13 @@
 // Package pipeline は要望をタスクに分ける処理と、タスクの作業を、画面の操作とは別に裏で進める。
 //
-// 要望のステータスは open → tasking → tasked → done、
-// タスクのステータスは open → working → done と移る。
+// 要望のステータスは open → tasking → review → tasked → done、
+// タスクのステータスは review → open → working → done と移る。
 // 要望はタスクがすべて done になったら done にする。
 //
-// タスクは作られても自動では始めない。再生モードのあいだだけ、依存先がすべて完了したタスクを始める。
+// タスクに分け終えた要望と、そのタスクは review(承認待ち)になる。利用者が承認すると tasked と open に進む。
+// 修正指示が出されたら要望を tasking に戻し、タスクを足す・書き換える・消すをしてから、もう一度 review にする。
+//
+// タスクは承認されても自動では始めない。再生モードのあいだだけ、依存先がすべて完了したタスクを始める。
 // 一時停止モードでは新しく始めない(作業中のものは続ける)。起動したときは一時停止モード。
 //
 // タスク化や作業の途中で利用者の判断が要るときは、質問を文書に記録して asking にする。
@@ -168,6 +171,7 @@ type Runner struct {
 	tasks    *docs.Store
 	s        RepoSelector
 	b        Breakdowner
+	v        Reviser
 	w        Worker
 	p        Planner
 	done     func(id string) // テスト用。要望やタスク1件の処理が終わったら呼ぶ
@@ -179,8 +183,8 @@ type Runner struct {
 
 // NewRunner は Runner を一時停止モードで返す。ctx が終わると進行中の処理をやめる。
 // やめた要望やタスクは tasking・working のまま残り、次の起動の Resume で続ける。
-func NewRunner(ctx context.Context, requests, tasks *docs.Store, s RepoSelector, b Breakdowner, w Worker, p Planner) *Runner {
-	return &Runner{ctx: ctx, requests: requests, tasks: tasks, s: s, b: b, w: w, p: p, done: func(string) {}}
+func NewRunner(ctx context.Context, requests, tasks *docs.Store, s RepoSelector, b Breakdowner, v Reviser, w Worker, p Planner) *Runner {
+	return &Runner{ctx: ctx, requests: requests, tasks: tasks, s: s, b: b, v: v, w: w, p: p, done: func(string) {}}
 }
 
 // Playing は再生モードなら true を返す。
@@ -332,6 +336,18 @@ func (r *Runner) Resume() error {
 	if err := r.resume(r.tasks, docs.StatusWorking, r.runTask); err != nil {
 		return err
 	}
+	// 承認の途中で止まっていたら、残りのタスクも open にする。
+	list, err := r.requests.List()
+	if err != nil {
+		return err
+	}
+	for _, it := range list {
+		if it.Status == docs.StatusTasked {
+			if err := r.openTasks(it.ID); err != nil {
+				return err
+			}
+		}
+	}
 	r.Schedule()
 	return nil
 }
@@ -399,9 +415,14 @@ func (r *Runner) goRun(id string, run func(string)) {
 	}()
 }
 
-// runRequest は tasking の要望 id の対象リポジトリを決め、要望をタスクに分け、依存関係を決めてから要望を tasked にする。
+// runRequest は tasking の要望 id の対象リポジトリを決め、要望をタスクに分け、依存関係を決めてから要望を review にする。
+// 反映していない修正指示があれば、分ける代わりに今のタスクを直す。
 // 途中で失敗したら、作りかけのタスクを消して要望を failed にする。やり直すときは最初から分け直す。
 func (r *Runner) runRequest(id string) {
+	if req, err := r.requests.Get(id); err == nil && req.PendingRevision() != "" {
+		r.runRevision(req)
+		return
+	}
 	taskIDs, questions, err := r.breakdown(id)
 	if err == nil && len(questions) > 0 {
 		// 質問があれば記録して asking にし、回答を待つ。再開は AnswerRequest から。
@@ -418,48 +439,34 @@ func (r *Runner) runRequest(id string) {
 			return // 終了のための中断。tasking のまま残し、次の起動で続ける
 		}
 		log.Printf("tasking %s: %v", id, err)
-		for _, t := range taskIDs {
-			if err := r.tasks.Delete(t); err != nil {
-				log.Printf("tasking %s: delete task %s: %v", id, t, err)
-			}
-		}
-		if err := r.requests.Fail(id, docs.StatusTasking, err.Error()); err != nil {
+		r.discard(taskIDs)
+		if err := r.requests.Fail(id, docs.StatusTasking, docs.StatusFailed, err.Error()); err != nil {
 			log.Printf("tasking %s: mark as failed: %v", id, err)
 		}
 		return
 	}
-	// 再生モードなら、始められるタスクを working にしてから要望を tasked にする。逆の順だと、画面が
-	// 「要望は tasked、タスクは open」の間を読んだときに、進行中のものが無いと見て読み直しをやめてしまう。
-	r.Schedule()
-	if err := r.requests.SetStatus(id, docs.StatusTasking, docs.StatusTasked); err != nil {
+	if err := r.requests.SetStatus(id, docs.StatusTasking, docs.StatusReview); err != nil {
 		log.Printf("tasking %s: finish: %v", id, err)
-		return
 	}
-	// tasked にする前にタスクの作業が終わっていた場合に備えて、ここでも完了を確かめる。
-	r.CheckRequestDone(id)
 }
 
 // breakdown は要望 id の対象リポジトリを記録し、要望をタスクに分けて保存し、作ったタスクの ID を返す。
 // Breakdowner が質問を返したら、タスクは作らずに質問を返す。
 // タスクの保存に失敗したら、それまでに作ったタスクの ID をエラーと一緒に返す。
 func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
-	// 前回の起動でタスクを作ったあと tasked にする前に止まっていたら、作り直さない。
-	// 依存関係を決める前に止まっていた場合に備えて、依存先の無い未着手のタスクを増えたものとして返す。
-	existing, err := r.tasks.List()
+	// 前回の起動でタスクを作ったあと review にする前に止まっていたら、作り直さない。
+	// 依存関係を決める前に止まっていた場合に備えて、依存先の無い承認待ちのタスクを増えたものとして返す。
+	existing, err := r.tasksOf(id)
 	if err != nil {
-		return nil, nil, fmt.Errorf("タスクの一覧を読めませんでした: %w", err)
+		return nil, nil, err
 	}
 	var ids []string
-	found := false
 	for _, t := range existing {
-		if t.Request == id {
-			found = true
-			if t.Status == docs.StatusOpen && len(t.Depends) == 0 {
-				ids = append(ids, t.ID)
-			}
+		if t.Status == docs.StatusReview && len(t.Depends) == 0 {
+			ids = append(ids, t.ID)
 		}
 	}
-	if found {
+	if len(existing) > 0 {
 		return ids, nil, nil
 	}
 
@@ -486,15 +493,11 @@ func (r *Runner) breakdown(id string) ([]string, []docs.Question, error) {
 		return nil, questions, nil
 	}
 	for _, d := range drafts {
-		fields := []docs.Field{{Key: "request", Value: id}}
-		if d.Repo != "" {
-			fields = append(fields, docs.ReposField(d.Repo))
-		}
-		t, err := r.tasks.Add(d.Title, d.Slug, d.Body, fields...)
+		taskID, err := r.propose(id, d)
 		if err != nil {
-			return ids, nil, fmt.Errorf("タスクを保存できませんでした: %w", err)
+			return ids, nil, err
 		}
-		ids = append(ids, t.ID)
+		ids = append(ids, taskID)
 	}
 	return ids, nil, nil
 }
@@ -519,7 +522,7 @@ func (r *Runner) runTask(id string) {
 			return // 終了のための中断。working のまま残し、次の起動で続ける
 		}
 		log.Printf("working %s: %v", id, err)
-		if err := r.tasks.Fail(id, docs.StatusWorking, err.Error()); err != nil {
+		if err := r.tasks.Fail(id, docs.StatusWorking, docs.StatusFailed, err.Error()); err != nil {
 			log.Printf("working %s: mark as failed: %v", id, err)
 		}
 		return
