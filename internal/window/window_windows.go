@@ -55,8 +55,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 
 	w := webview2.NewWithOptions(webview2.WebViewOptions{
-		// 右クリックメニュー(コピーや貼り付け)は、Debug にしないと出せない。
-		Debug:     true,
+		// Debug は指定しない。指定すると、標準の右クリックメニューと開発者ツールが使えるようになる。
 		DataPath:  o.DataPath,
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
