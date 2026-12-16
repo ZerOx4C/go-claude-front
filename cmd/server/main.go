@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -150,7 +149,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	var planner pipeline.Planner = pipeline.DummyPlanner{Delay: 5 * time.Second}
 	var worker pipeline.Worker = pipeline.DummyWorker{Delay: 5 * time.Second}
 	discard := func(docs.Detail) {} // 消したタスクの作業フォルダを片付ける
-	reqStore := docs.NewStore(cfg.Data.Requests)
+	reqStore := docs.NewStoreWithAttachments(cfg.Data.Requests, cfg.Data.Attachments)
 	taskStore := docs.NewStore(cfg.Data.Tasks)
 	if cfg.Claude.Enabled {
 		client, err := claude.New(cfg.ClaudeOptions())
@@ -180,6 +179,11 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	}
 	defer ln.Close()
 
+	// 消し残しがあっても動作には困らないので、ログに残して続ける。
+	if err := reqStore.CleanAttachments(); err != nil {
+		log.Printf("clean attachments: %v", err)
+	}
+
 	work, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
 	runner := pipeline.NewRunner(work, reqStore, taskStore, planner, worker)
@@ -191,62 +195,10 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, plainView))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
-	mux.HandleFunc("POST /api/requests", func(w http.ResponseWriter, r *http.Request) {
-		body, ok := decodeBody(w, r)
-		if !ok {
-			return
-		}
-		// 名前を待つあいだに画面を閉じられても、要望は保存する。
-		name, err := namer.Name(context.WithoutCancel(r.Context()), body)
-		if err != nil {
-			writeStoreError(w, "name request", err)
-			return
-		}
-		created, err := reqStore.Add(name.Title, name.Slug, body)
-		if err != nil {
-			writeStoreError(w, "add request", err)
-			return
-		}
-		// 追加した要望はすぐにタスク化を始める。応答はタスク化の終わりを待たない。
-		// 始められなくても要望は保存できているので、ログに残して未着手のまま返す。要望のページから始め直せる。
-		if err := runner.StartRequest(created.ID); err != nil {
-			log.Printf("start tasking %s: %v", created.ID, err)
-		} else {
-			created.Status = docs.StatusTasking
-		}
-		writeJSON(w, http.StatusCreated, created)
-	})
-	mux.HandleFunc("PUT /api/requests/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		body, ok := decodeBody(w, r)
-		if !ok {
-			return
-		}
-		current, err := reqStore.Get(id)
-		if err == nil && !current.Editable() {
-			err = docs.ErrNotOpen
-		}
-		if err != nil {
-			writeStoreError(w, "update request", err)
-			return
-		}
-		// 本文が変わっていなければ名前もそのままにし、Claude を呼ばない。ファイル名は編集しても変えないので slug は使わない。
-		title := current.Title
-		if body != current.Body {
-			name, err := namer.Name(context.WithoutCancel(r.Context()), body)
-			if err != nil {
-				writeStoreError(w, "name request", err)
-				return
-			}
-			title = name.Title
-		}
-		d, err := reqStore.Update(id, title, body)
-		if err != nil {
-			writeStoreError(w, "update request", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, d)
-	})
+	requests := requestAPI{store: reqStore, namer: namer, start: runner.StartRequest, maxUpload: maxUpload}
+	mux.HandleFunc("POST /api/requests", requests.add)
+	mux.HandleFunc("PUT /api/requests/{id}", requests.update)
+	mux.HandleFunc("GET /api/requests/{id}/attachments/{attachment}", requests.attachment)
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
 	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, plainView, runner.AnswerRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, taskView, runner.AnswerTask))
@@ -447,19 +399,6 @@ type runnerState struct {
 	Playing bool `json:"playing"`
 }
 
-// decodeBody は要望の追加・編集の JSON {"body": "本文"} を読み、文書に保存する形(改行は LF、前後の空白なし)の本文を返す。
-// 読めなければ 400 を返して false を返す。
-func decodeBody(w http.ResponseWriter, r *http.Request) (string, bool) {
-	var in struct {
-		Body string `json:"body"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return "", false
-	}
-	return strings.TrimSpace(strings.ReplaceAll(in.Body, "\r\n", "\n")), true
-}
-
 // writeStoreError は Store のエラーを HTTP の応答にする。想定外のエラーはログに残して 500 を返す。
 func writeStoreError(w http.ResponseWriter, op string, err error) {
 	switch {
@@ -469,6 +408,8 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 		http.Error(w, "修正指示を入力してください", http.StatusBadRequest)
 	case errors.Is(err, pipeline.ErrNoTasks):
 		http.Error(w, "タスクが1件もありません", http.StatusConflict)
+	case errors.Is(err, docs.ErrAttachmentNotFound):
+		http.Error(w, "添付ファイルが見つかりません", http.StatusNotFound)
 	case errors.Is(err, docs.ErrNotFound):
 		http.Error(w, "見つかりません", http.StatusNotFound)
 	case errors.Is(err, docs.ErrInvalidAnswer):

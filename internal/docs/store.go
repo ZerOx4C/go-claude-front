@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -99,6 +100,8 @@ type Detail struct {
 	Revisions []Revision `json:"revisions,omitempty"`
 	// Reports はタスクの作業の記録。古い順。
 	Reports []Report `json:"reports,omitempty"`
+	// Attachments は要望の添付ファイル。足した順。添付を扱わない Store(タスク)では nil。
+	Attachments []Attachment `json:"attachments,omitzero"`
 	// Session は Claude との会話の ID(フロントマターの session)。タスク化や実装を続きから始めるのに使う。
 	Session string `json:"-"`
 	// Checkpoint はタスクの作業をどこまで終えたか(フロントマターの checkpoint)。中身は作業をする側が決める。
@@ -108,6 +111,8 @@ type Detail struct {
 // Store は dir 直下の *.md を文書として扱う。
 type Store struct {
 	dir string
+	// attachDir は添付を文書ごとのフォルダに分けて置くフォルダ。空なら添付を扱わない。
+	attachDir string
 	// mu はこのプロセスの中での読み書きを守る。書き換えは Lock で直列にし、同じ秒に同じ slug の追加が
 	// 重なったときのファイル名の決定と、ステータスの確認から書き換えまでに割り込ませない。
 	// 読み出しは RLock にする。Windows では読んでいる最中のファイルを置き換えられないため。
@@ -158,17 +163,22 @@ func ReposField(repos ...string) Field {
 
 // Add は文書を open で保存し、保存したものを返す。書き方は Propose と同じ。
 func (s *Store) Add(title, slug, body string, extra ...Field) (Item, error) {
-	return s.add(StatusOpen, title, slug, body, extra)
+	return s.add(StatusOpen, title, slug, body, extra, nil)
+}
+
+// AddWithFiles は、st に受け取った添付を付けて文書を open で保存する。失敗したら、文書も添付も残さない。
+func (s *Store) AddWithFiles(title, slug, body string, st *Staging) (Item, error) {
+	return s.add(StatusOpen, title, slug, body, nil, st)
 }
 
 // Propose は文書を review(承認待ち)で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。値が空のものは足さない。
 // ファイル名は「作成日時-slug.md」にする。slug は slug.Normalize で形をそろえ、使える文字が無ければエラーにする。
 // 同じ名前があれば slug の後ろに -2、-3… を付ける。
 func (s *Store) Propose(title, slug, body string, extra ...Field) (Item, error) {
-	return s.add(StatusReview, title, slug, body, extra)
+	return s.add(StatusReview, title, slug, body, extra, nil)
 }
 
-func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, error) {
+func (s *Store) add(status, title, rawSlug, body string, extra []Field, st *Staging) (Item, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return Item{}, err
@@ -192,10 +202,6 @@ func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, e
 			front = append(front, f.Key+": "+f.Value)
 		}
 	}
-	content, err := document{front: front, body: body}.String()
-	if err != nil {
-		return Item{}, err
-	}
 	r.Request = document{front: front}.get("request")
 	r.Repos = parseList(document{front: front}.get("repos"))
 	r.Difficulty = document{front: front}.get("difficulty")
@@ -206,31 +212,86 @@ func (s *Store) add(status, title, rawSlug, body string, extra []Field) (Item, e
 		if n > 1 {
 			r.ID = fmt.Sprintf("%s-%d", base, n)
 		}
-		f, err := os.OpenFile(filepath.Join(s.dir, r.ID+".md"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if errors.Is(err, fs.ErrExist) {
-			continue
-		}
+		used, err := s.used(r.ID)
 		if err != nil {
 			return Item{}, err
 		}
-		if _, err := f.WriteString(content); err != nil {
-			f.Close()
-			return Item{}, err
+		if !used {
+			break
 		}
-		return r, f.Close()
 	}
+
+	// 添付を置き終えてから文書を作り、添付の欠けた文書ができないようにする。
+	names, undo, err := s.placeFiles(r.ID, st)
+	if err != nil {
+		return Item{}, err
+	}
+	field, err := attachmentsField(names)
+	if err == nil {
+		doc := document{front: front, body: body}
+		if field.Value != "" {
+			doc.setField(field)
+		}
+		err = s.create(r.ID, doc)
+	}
+	if err != nil {
+		undo()
+		return Item{}, err
+	}
+	return r, nil
+}
+
+// used は、ID が id の文書か、その添付のフォルダ(消し残したもの)があれば true を返す。
+func (s *Store) used(id string) (bool, error) {
+	if ok, err := exists(s.path(id)); ok || err != nil || s.attachDir == "" {
+		return ok, err
+	}
+	return exists(filepath.Join(s.attachDir, id))
+}
+
+// create は文書のファイルを新しく作る。書き終えられなければ消す。
+func (s *Store) create(id string, d document) error {
+	content, err := d.String()
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(s.path(id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // Get は文書1件を本文付きで返す。
 func (s *Store) Get(id string) (Detail, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.read(id)
+	d, raw, err := s.readRaw(id)
+	if err != nil {
+		return Detail{}, err
+	}
+	if d.Attachments, err = s.listAttachments(id, raw); err != nil {
+		return Detail{}, err
+	}
+	return d, nil
 }
 
 // Update は未着手か失敗した文書の名前と本文を書き換え、書き換えたものを返す。
 // ファイル名と、名前以外のフロントマター(created、status など)はそのまま残す。
 func (s *Store) Update(id, title, body string) (Detail, error) {
+	return s.UpdateWithFiles(id, title, body, nil, nil)
+}
+
+// UpdateWithFiles は Update に加えて、添付のうち ID が remove のものを消し、st に受け取ったものを足す。
+// remove に無い添付が1件でもあれば ErrAttachmentNotFound を返す。失敗したら、本文も添付も変えない。
+func (s *Store) UpdateWithFiles(id, title, body string, remove []string, st *Staging) (Detail, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return Detail{}, err
@@ -241,16 +302,43 @@ func (s *Store) Update(id, title, body string) (Detail, error) {
 	if err != nil {
 		return Detail{}, err
 	}
-	raw.set("title", title)
-	raw.body = body
-	if err := s.write(id, raw); err != nil {
+	current, err := raw.attachments()
+	if err != nil {
 		return Detail{}, err
 	}
+	for _, name := range remove {
+		if !slices.Contains(current, name) {
+			return Detail{}, ErrAttachmentNotFound
+		}
+	}
+	names := slices.DeleteFunc(current, func(name string) bool { return slices.Contains(remove, name) })
+	added, undo, err := s.placeFiles(id, st)
+	if err != nil {
+		return Detail{}, err
+	}
+	raw.set("title", title)
+	raw.body = body
+	field, err := attachmentsField(append(names, added...))
+	if err == nil {
+		raw.setField(field)
+		err = s.write(id, raw)
+	}
+	if err != nil {
+		undo()
+		return Detail{}, err
+	}
+	// 文書から外し終えてから消す。先に消すと、書き換えに失敗したときに添付だけ失われる。
+	if len(remove) > 0 {
+		s.removeFiles(id, remove)
+	}
 	d.Title, d.Body = title, body
+	if d.Attachments, err = s.listAttachments(id, raw); err != nil {
+		return Detail{}, err
+	}
 	return d, nil
 }
 
-// Delete は文書のファイルを消す。Deletable でなければ ErrNotOpen を返す。
+// Delete は文書のファイルと添付を消す。Deletable でなければ ErrNotOpen を返す。
 func (s *Store) Delete(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -261,7 +349,11 @@ func (s *Store) Delete(id string) error {
 	if !d.Deletable() {
 		return ErrNotOpen
 	}
-	return os.Remove(s.path(id))
+	if err := os.Remove(s.path(id)); err != nil {
+		return err
+	}
+	s.removeAttachments(id)
+	return nil
 }
 
 // SetStatus は文書のステータスが from のときだけ to に書き換える。失敗した理由が残っていれば消す。

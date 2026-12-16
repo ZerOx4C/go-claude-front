@@ -33,6 +33,8 @@ type Config struct {
 type Data struct {
 	// Requests と Tasks は要望とタスクの文書を置くフォルダ。
 	Requests, Tasks string
+	// Attachments は要望の添付ファイルを、要望の ID のフォルダに分けて置くフォルダ。
+	Attachments string
 	// Worktrees はタスクごとの作業フォルダ(git worktree)を置くフォルダ。
 	Worktrees string
 	// Screenshots は検証で撮った画面の画像を、検証が終わるまで置くフォルダ。
@@ -50,6 +52,7 @@ func dataIn(dir string) Data {
 	return Data{
 		Requests:    filepath.Join(dir, "requests"),
 		Tasks:       filepath.Join(dir, "tasks"),
+		Attachments: filepath.Join(dir, "attachments"),
 		Worktrees:   filepath.Join(dir, "worktrees"),
 		Screenshots: filepath.Join(dir, "screenshots"),
 		WebView:     filepath.Join(dir, "webview"),
