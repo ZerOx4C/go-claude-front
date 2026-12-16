@@ -651,10 +651,122 @@ const formError = document.getElementById("request-form-error");
 const submitButton = document.getElementById("request-submit");
 const cancelLink = document.getElementById("request-cancel");
 let editingId = null;
+// フォームを開くたびに増やす。前に開いたときの読み込みの結果を、開き直したフォームに入れないようにする。
+let formGeneration = 0;
+
+// ---- 要望の添付 ----
+
+const attachmentArea = document.getElementById("request-attachments");
+const attachmentList = document.getElementById("request-attachment-list");
+const attachButton = document.getElementById("request-attach");
+const fileInput = document.getElementById("request-files");
+// フォームに並べている添付。これから送るものは file を、保存済みのものは id を持つ。
+let attachments = [];
+// 保存するときに消す、保存済みの添付の ID。
+let removedIds = [];
+
+function makeIcon(name) {
+  const icon = document.createElement("i");
+  icon.className = "ti " + name;
+  icon.setAttribute("aria-hidden", "true");
+  return icon;
+}
+
+// 添付1件の表示を作る。src があればサムネイル、なければファイルのアイコンにする。
+function makeAttachment(entry, name, src) {
+  const li = document.createElement("li");
+  li.className = "attachment";
+  li.title = name;
+  const preview = document.createElement("div");
+  preview.className = "attachment-preview";
+  if (src) {
+    const img = document.createElement("img");
+    img.alt = "";
+    // ブラウザが描けない画像は、ファイルのアイコンにする。
+    img.addEventListener("error", () => img.replaceWith(makeIcon("ti-file")));
+    img.src = src;
+    preview.append(img);
+  } else {
+    preview.append(makeIcon("ti-file"));
+  }
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "attachment-remove";
+  remove.setAttribute("aria-label", name + " を削除");
+  remove.append(makeIcon("ti-trash"));
+  remove.addEventListener("click", () => removeAttachment(entry));
+  preview.append(remove);
+  const label = document.createElement("span");
+  label.className = "attachment-name";
+  label.textContent = name;
+  li.append(preview, label);
+  entry.element = li;
+  return entry;
+}
+
+function addFiles(files) {
+  for (const file of files) {
+    // SVG はサーバーが画像とみなさないので、保存後と同じ見た目になるようにアイコンにする。
+    const isImage = file.type.startsWith("image/") && file.type !== "image/svg+xml";
+    const url = isImage ? URL.createObjectURL(file) : null;
+    const entry = makeAttachment({ file, url }, file.name, url);
+    attachments.push(entry);
+    attachmentList.append(entry.element);
+  }
+}
+
+// 要望 request の保存済みの添付を、先に選んだファイルより前に並べる。
+function showSavedAttachments(request) {
+  const saved = (request.attachments || []).map((a) => {
+    const src = a.kind === "image" ? docURL(KINDS.request, request.id) + "/attachments/" + encodeURIComponent(a.id) : null;
+    return makeAttachment({ id: a.id }, a.name, src);
+  });
+  attachments.unshift(...saved);
+  attachmentList.prepend(...saved.map((entry) => entry.element));
+}
+
+function removeAttachment(entry) {
+  const index = attachments.indexOf(entry);
+  attachments.splice(index, 1);
+  if (entry.id) removedIds.push(entry.id);
+  if (entry.url) URL.revokeObjectURL(entry.url);
+  entry.element.remove();
+  // キーボードで続けて操作できるように、隣の削除ボタンにフォーカスを移す。
+  const next = attachments[index] ?? attachments[index - 1];
+  (next?.element.querySelector("button") ?? attachButton).focus();
+}
+
+function clearAttachments() {
+  for (const entry of attachments) {
+    if (entry.url) URL.revokeObjectURL(entry.url);
+  }
+  attachments = [];
+  removedIds = [];
+  attachmentList.replaceChildren();
+}
+
+attachButton.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  addFiles(fileInput.files);
+  fileInput.value = ""; // 同じファイルを選び直しても change が起きるようにする。
+});
+// paste の宛先はフォーカスのある要素になるとは限らないので、document で受けてフォーカスの位置を確かめる。
+// 内容の欄などへの貼り付けには手を出さない。
+document.addEventListener("paste", (e) => {
+  if (!attachmentArea.contains(document.activeElement)) return;
+  const files = e.clipboardData.files;
+  if (files.length === 0) return;
+  e.preventDefault();
+  addFiles(files);
+});
+
+// ---- 要望の追加・編集の表示と送信 ----
 
 // id を渡すとその要望の編集、省くと新規追加として表示する。
 async function showForm(id) {
+  const generation = ++formGeneration;
   form.reset();
+  clearAttachments();
   formError.hidden = true;
   editingId = id ?? null;
   setHeading(formHeading, KINDS.request, id ? "要望を編集" : "要望を追加");
@@ -665,12 +777,15 @@ async function showForm(id) {
   if (id) {
     try {
       const request = await api(docURL(KINDS.request, id));
+      if (generation !== formGeneration) return;
+      showSavedAttachments(request);
       bodyInput.value = request.body;
       if (!isEditable(request.status)) {
         submitButton.disabled = true;
         showError(formError, "未着手か失敗した要望だけ編集できます。");
       }
     } catch (e) {
+      if (generation !== formGeneration) return;
       submitButton.disabled = true;
       showError(formError, "要望を開けませんでした: " + e.message);
     }
@@ -691,11 +806,16 @@ form.addEventListener("submit", async (e) => {
   submitButton.disabled = true;
   // サーバーが Claude に名前を付けさせるので、数秒かかることがある。
   submitButton.textContent = id ? "保存中…" : "追加中…";
+  const data = new FormData();
+  data.append("body", bodyInput.value);
+  for (const removed of removedIds) data.append("remove", removed);
+  for (const { file } of attachments) {
+    if (file) data.append("files", file);
+  }
   try {
     const saved = await api(id ? docURL(KINDS.request, id) : KINDS.request.api, {
       method: id ? "PUT" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body: bodyInput.value }),
+      body: data,
     });
     // 待っているあいだに別のページに移っていたら、そのページのまま一覧だけを読み直す。
     if (location.hash !== hash) {
@@ -735,6 +855,11 @@ async function route() {
     const m = location.hash.match(pattern);
     if (!m) continue;
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
+    // フォームを離れたら添付を捨てて、サムネイルの object URL を解放する。
+    if (page !== "page-request-form") {
+      formGeneration++;
+      clearAttachments();
+    }
     window.scrollTo(0, 0);
     await show(...m.slice(1).map(decodeURIComponent));
     await loadAll();
