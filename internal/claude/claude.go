@@ -40,12 +40,12 @@ type Request struct {
 	Tools []string
 	// Write が true なら、Dir の中のファイルの変更とコマンドの実行を許す。
 	// 危ない操作かどうかは Claude Code の auto モードが1つずつ判断し、git push は必ず断る。
-	// Dir の外は、ファイルのツールでは読み書きできないが、コマンドでは触れる。
+	// Dir と AddDirs の外は、ファイルのツールでは読み書きできないが、コマンドでは触れる。
 	Write bool
-	// Dir は作業フォルダ。ファイルのツールはこの中だけを読める。空ならこのプロセスの作業フォルダ。
+	// Dir は作業フォルダ。ファイルのツールはこの中と AddDirs だけを読める。空ならこのプロセスの作業フォルダ。
 	Dir string
-	// AddDir は、Dir のほかにファイルのツールで扱えるようにするフォルダ。空なら足さない。
-	AddDir string
+	// AddDirs は、Dir のほかにファイルのツールで扱えるようにするフォルダ。空なら足さない。
+	AddDirs []string
 	// Resume は続きから始める会話の ID。空なら新しい会話にする。会話を始めたときと同じ Dir を指定する。
 	Resume string
 	// Keep が true なら、あとで Resume できるように会話を保存する。
@@ -247,8 +247,8 @@ func args(req Request) []string {
 			// コミットメッセージに Co-Authored-By を付けさせない。
 			"--settings", `{"attribution":{"commit":"","pr":""}}`)
 	}
-	if req.AddDir != "" {
-		a = append(a, "--add-dir="+req.AddDir)
+	for _, dir := range req.AddDirs {
+		a = append(a, "--add-dir="+dir)
 	}
 	if req.Resume != "" {
 		a = append(a, "--resume", req.Resume)

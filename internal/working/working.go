@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"go-claude-front/internal/ask"
+	"go-claude-front/internal/attach"
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/gitwork"
@@ -41,6 +42,11 @@ type Store interface {
 	AddReport(id string, r docs.Report) error
 }
 
+// Requests はタスクの元の要望を読む。添付をたどるのに使う。*docs.Store が満たす。
+type Requests interface {
+	Get(id string) (docs.Detail, error)
+}
+
 // Models は役割ごとのモデル。
 type Models struct {
 	// Standard と Hard は、難度が標準のタスクと難しいタスクを実装するモデル。
@@ -51,9 +57,10 @@ type Models struct {
 
 // Worker は Claude に作業させる pipeline.Worker。New で作る。
 type Worker struct {
-	runner Runner
-	store  Store
-	models Models
+	runner   Runner
+	store    Store
+	requests Requests
+	models   Models
 	// workspace はリポジトリを並べて置いているフォルダ。worktrees は作業フォルダを置くフォルダ。
 	// screenshots は検証で撮った画像を、タスクごとのフォルダに分けて置くフォルダ。
 	workspace, worktrees, screenshots string
@@ -64,7 +71,7 @@ type Worker struct {
 }
 
 // New は Worker を返す。
-func New(runner Runner, store Store, models Models, workspace, worktrees, screenshots string) (*Worker, error) {
+func New(runner Runner, store Store, requests Requests, models Models, workspace, worktrees, screenshots string) (*Worker, error) {
 	workspace, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, err
@@ -77,7 +84,7 @@ func New(runner Runner, store Store, models Models, workspace, worktrees, screen
 	if err != nil {
 		return nil, err
 	}
-	return &Worker{runner: runner, store: store, models: models, workspace: workspace, worktrees: worktrees, screenshots: screenshots, locks: map[string]*sync.Mutex{}}, nil
+	return &Worker{runner: runner, store: store, requests: requests, models: models, workspace: workspace, worktrees: worktrees, screenshots: screenshots, locks: map[string]*sync.Mutex{}}, nil
 }
 
 // lock はリポジトリ repo の鍵をかけ、外す関数を返す。
@@ -107,6 +114,21 @@ func (w *Worker) tree(ctx context.Context, task docs.Detail) (gitwork.Tree, erro
 	return gitwork.New(ctx, repo, filepath.Join(w.worktrees, name, task.ID), "work/"+task.ID)
 }
 
+// attachments はタスクの元の要望の添付を返す。要望が無くなっていれば、添付も無いものとする。
+func (w *Worker) attachments(task docs.Detail) ([]docs.Attachment, error) {
+	if task.Request == "" {
+		return nil, nil
+	}
+	req, err := w.requests.Get(task.Request)
+	if errors.Is(err, docs.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("元の要望の添付を読めませんでした: %w", err)
+	}
+	return req.Attachments, nil
+}
+
 // 作業の段階。checkpoint には「次の段階 終えた時点のコミット」の形で記録する。空なら実装から始める。
 const (
 	stageImplement = ""
@@ -119,6 +141,8 @@ type job struct {
 	*Worker
 	task docs.Detail
 	tree gitwork.Tree
+	// files は元の要望の添付。
+	files []docs.Attachment
 	// session は実装の会話の ID。
 	session string
 	// answered は、質問への回答を実装の会話に渡し終えたら true。
@@ -139,6 +163,10 @@ func (w *Worker) Work(ctx context.Context, task docs.Detail) ([]docs.Question, e
 		w.cleanup(ctx, tree)
 		return nil, nil
 	}
+	files, err := w.attachments(task)
+	if err != nil {
+		return nil, err
+	}
 	unlock := w.lock(tree.Repo)
 	err = tree.Open(ctx)
 	unlock()
@@ -153,7 +181,7 @@ func (w *Worker) Work(ctx context.Context, task docs.Detail) ([]docs.Question, e
 		stage = stageImplement
 	}
 
-	j := &job{Worker: w, task: task, tree: tree, session: task.Session}
+	j := &job{Worker: w, task: task, tree: tree, files: files, session: task.Session}
 	if n := len(task.Reports); n > 0 && task.Reports[n-1].Role == docs.RoleVerify && !task.Reports[n-1].Passed {
 		j.feedback = rejected(task.Reports[n-1].Text)
 	}
@@ -283,9 +311,9 @@ func (j *job) implement(ctx context.Context) ([]docs.Question, bool, error) {
 		return nil, false, err
 	}
 	req := claude.Request{
-		Label: "implement", Model: model, System: implementSystem, Schema: string(schema), Dir: j.tree.Dir,
+		Label: "implement", Model: model, System: attach.System(implementSystem, implementAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir,
 		Tools: []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}, Write: true, Keep: true,
-		Resume: j.session,
+		AddDirs: attach.Dirs(j.files), Resume: j.session,
 	}
 	var out implementAnswer
 	var res claude.Result
@@ -335,6 +363,7 @@ func (j *job) prompt(full bool) string {
 	if full {
 		fmt.Fprintf(&b, "取り込む先のブランチ: %s\n\n# タスク\n\n<task>\n# %s\n\n%s\n</task>\n", j.tree.Main, j.task.Title, j.task.Body)
 	}
+	attach.Write(&b, j.files)
 	if full || !j.answered {
 		ask.WriteAnswers(&b, j.task.Questions)
 	}
@@ -381,11 +410,12 @@ func (j *job) verify(ctx context.Context, commit string) (verifyAnswer, error) {
 	}()
 	var b strings.Builder
 	fmt.Fprintf(&b, "基準のブランチ: %s\n画像フォルダ: %s\n\n# タスク\n\n<task>\n# %s\n\n%s\n</task>\n", j.tree.Main, filepath.ToSlash(shots), j.task.Title, j.task.Body)
+	attach.Write(&b, j.files)
 	ask.WriteAnswers(&b, j.task.Questions)
 	var out verifyAnswer
 	_, err = j.runner.Run(ctx, claude.Request{
-		Label: "verify", Model: j.models.Verify, System: verifySystem, Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
-		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true, AddDir: shots,
+		Label: "verify", Model: j.models.Verify, System: attach.System(verifySystem, verifyAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
+		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true, AddDirs: append([]string{shots}, attach.Dirs(j.files)...),
 	}, &out)
 	if err != nil {
 		return verifyAnswer{}, err

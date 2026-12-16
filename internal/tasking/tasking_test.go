@@ -154,3 +154,67 @@ func TestPlanWithoutRepos(t *testing.T) {
 		t.Fatalf("err = %v, calls = %d", err, len(f.reqs))
 	}
 }
+
+func TestPlanAttachments(t *testing.T) {
+	dir := t.TempDir()
+	store := docs.NewStoreWithAttachments(filepath.Join(dir, "requests"), filepath.Join(dir, "attachments"))
+	staging := func(name string) *docs.Staging {
+		st := store.NewStaging()
+		t.Cleanup(st.Close)
+		if err := st.Save(name, strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	it, err := store.AddWithFiles("要望", "req", "要望の本文", staging("old.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := workspace(t)
+	plan := func(replies ...any) []claude.Request {
+		t.Helper()
+		d, err := store.Get(it.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := &fakeRunner{replies: replies}
+		if _, err := (Planner{Runner: f, Workspace: ws}).Plan(context.Background(), pipeline.Input{Request: d}); err != nil {
+			t.Fatal(err)
+		}
+		return f.reqs
+	}
+	attachDir := filepath.Join(dir, "attachments", it.ID)
+	check := func(r claude.Request, resume, name string) {
+		t.Helper()
+		if r.Resume != resume || !slices.Equal(r.AddDirs, []string{attachDir}) || !strings.Contains(r.System, "# 添付ファイル") ||
+			!strings.Contains(r.Prompt, "- "+filepath.ToSlash(filepath.Join(attachDir, name))+" (テキスト、1 バイト)\n") {
+			t.Errorf("req = %+v", r)
+		}
+	}
+	check(plan(oneTask)[0], "", "old.txt")
+
+	// 失敗したあとに添付を入れ替えたら、続きの会話にも、会話が消えて始め直すときにも、今の一覧を渡す。
+	if err := store.SetSession(it.ID, "s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWithFiles(it.ID, "要望", "要望の本文", []string{"old.txt"}, staging("new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	reqs := plan(errors.New("No conversation found"), oneTask)
+	check(reqs[0], "s", "new.txt")
+	check(reqs[1], "", "new.txt")
+	if strings.Contains(reqs[0].Prompt+reqs[1].Prompt, "old.txt") {
+		t.Error("removed attachment should not be listed")
+	}
+
+	// 失敗すると Runner が会話の ID を消すので、すべて消してやり直すと、添付に触れずに始め直す。
+	if err := store.SetSession(it.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpdateWithFiles(it.ID, "要望", "要望の本文", []string{"new.txt"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := plan(oneTask)[0]; r.Resume != "" || len(r.AddDirs) != 0 || strings.Contains(r.Prompt+r.System, "添付") || !strings.Contains(r.Prompt, "要望の本文") {
+		t.Errorf("req = %+v", r)
+	}
+}

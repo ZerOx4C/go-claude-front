@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,9 +55,11 @@ type env struct {
 	t     *testing.T
 	repo  string
 	store *docs.Store
-	id    string
-	f     *fakeRunner
-	w     *Worker
+	// requests は元の要望の Store。
+	requests *docs.Store
+	id       string
+	f        *fakeRunner
+	w        *Worker
 }
 
 func setup(t *testing.T, steps ...step) *env {
@@ -67,7 +70,8 @@ func setup(t *testing.T, steps ...step) *env {
 		t.Setenv(k, v)
 	}
 	dir := t.TempDir()
-	e := &env{t: t, repo: filepath.Join(dir, "ws", "repo-a"), store: docs.NewStore(filepath.Join(dir, "tasks"))}
+	e := &env{t: t, repo: filepath.Join(dir, "ws", "repo-a"), store: docs.NewStore(filepath.Join(dir, "tasks")),
+		requests: docs.NewStoreWithAttachments(filepath.Join(dir, "requests"), filepath.Join(dir, "attachments"))}
 	if err := os.MkdirAll(e.repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,7 @@ func setup(t *testing.T, steps ...step) *env {
 	}
 	e.id = it.ID
 	e.f = &fakeRunner{t: t, steps: steps}
-	e.w, err = New(e.f, e.store, Models{Standard: "std", Hard: "hard", Verify: "ver"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"), filepath.Join(dir, "shots"))
+	e.w, err = New(e.f, e.store, e.requests, Models{Standard: "std", Hard: "hard", Verify: "ver"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"), filepath.Join(dir, "shots"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +418,10 @@ func TestBadRepo(t *testing.T) {
 func TestVerifyScreenshots(t *testing.T) {
 	var shots string
 	check := func(req claude.Request) (string, error) {
-		shots = req.AddDir
+		if len(req.AddDirs) != 1 {
+			t.Fatalf("AddDirs = %q", req.AddDirs)
+		}
+		shots = req.AddDirs[0]
 		if files, err := os.ReadDir(shots); err != nil || len(files) != 0 {
 			t.Errorf("screenshots = %v, %v", files, err)
 		}
@@ -436,9 +443,89 @@ func TestVerifyScreenshots(t *testing.T) {
 	e.write(old, "old.png", "")
 	e.mustFinish("a.txt", "1\n")
 	if shots != old {
-		t.Errorf("AddDir = %q, want %q", shots, old)
+		t.Errorf("AddDirs = %q, want %q", shots, old)
 	}
 	if _, err := os.Stat(shots); !os.IsNotExist(err) {
 		t.Errorf("screenshots remain: %v", err)
+	}
+}
+
+// request は files を添付した要望を足し、その ID を返す。
+func (e *env) request(files ...string) string {
+	e.t.Helper()
+	st := e.requests.NewStaging()
+	defer st.Close()
+	for _, name := range files {
+		if err := st.Save(name, strings.NewReader("中身")); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	it, err := e.requests.AddWithFiles("要望", "req", "要望の本文", st)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return it.ID
+}
+
+func TestAttachments(t *testing.T) {
+	e := setup(t)
+	e.request("other.txt") // ほかの要望の添付は見せない
+	d := e.task()
+	d.Request = e.request("logo.txt", "見本 1.txt")
+	// 会話が消えていて始め直すとき、新しい会話、続き、検証のすべてに渡す。
+	d.Session = "old"
+	e.f.steps = []step{
+		func(claude.Request) (string, error) { return "", errors.New("claude: No conversation found") },
+		e.put("x.txt", "bad\n"), reply(failed), e.put("x.txt", "good\n"), reply(passed),
+	}
+	if _, err := e.w.Work(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.f.labels(); l != "implement implement verify implement verify" {
+		t.Fatalf("calls = %s", l)
+	}
+	req, err := e.requests.Get(d.Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(req.Attachments[0].Path)
+	for i, r := range e.f.reqs {
+		want := []string{dir}
+		if r.Label == "verify" {
+			want = []string{filepath.Join(e.w.screenshots, e.id), dir}
+		}
+		if !slices.Equal(r.AddDirs, want) {
+			t.Errorf("%d: AddDirs = %q, want %q", i, r.AddDirs, want)
+		}
+		for _, a := range req.Attachments {
+			if !strings.Contains(r.Prompt, "- "+filepath.ToSlash(a.Path)+" (") {
+				t.Errorf("%d: prompt should list %s:\n%s", i, a.Path, r.Prompt)
+			}
+		}
+		if strings.Contains(r.Prompt, "other.txt") || !strings.Contains(r.System, "# 添付ファイル") {
+			t.Errorf("%d: req = %+v", i, r)
+		}
+	}
+}
+
+func TestWithoutAttachments(t *testing.T) {
+	e := setup(t)
+	for i, request := range []string{"", "20260101-000000-gone", e.request()} {
+		e.f.reqs = nil
+		e.f.steps = []step{e.put("x.txt", strings.Repeat("x", i+1)), reply(passed)}
+		d := e.task()
+		d.Request = request
+		d.Checkpoint = ""
+		if _, err := e.w.Work(context.Background(), d); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range e.f.reqs {
+			if strings.Contains(r.Prompt+r.System, "添付") {
+				t.Errorf("%q: %s should not mention attachments", request, r.Label)
+			}
+		}
+		if len(e.f.reqs[0].AddDirs) != 0 || len(e.f.reqs[1].AddDirs) != 1 {
+			t.Errorf("%q: AddDirs = %q, %q", request, e.f.reqs[0].AddDirs, e.f.reqs[1].AddDirs)
+		}
 	}
 }

@@ -103,15 +103,15 @@ func TestRun(t *testing.T) {
 	}
 
 	// 変更を許すのは Write を指定したときだけ。
-	if slices.Contains(out.Args, "--permission-mode") {
+	if slices.Contains(out.Args, "--permission-mode") || strings.Contains(strings.Join(out.Args, " "), "--add-dir") {
 		t.Errorf("args = %q", out.Args)
 	}
 	r := req()
-	r.Write, r.AddDir = true, "shots"
+	r.Write, r.AddDirs = true, []string{"shots", "files"}
 	if _, err := c.Run(context.Background(), r, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") || !slices.Contains(out.Args, "--add-dir=shots") {
+	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") || !slices.Contains(out.Args, "--add-dir=shots") || !slices.Contains(out.Args, "--add-dir=files") {
 		t.Errorf("write args = %q", out.Args)
 	}
 

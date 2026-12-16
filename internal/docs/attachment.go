@@ -49,6 +49,8 @@ type Attachment struct {
 	Kind string `json:"kind"`
 	// ContentType は中身を返すときの Content-Type。HTML や SVG もただのテキストにする。
 	ContentType string `json:"-"`
+	// Path は保存したファイルの絶対パス。同じ文書の添付は、その文書だけのフォルダに置く。
+	Path string `json:"-"`
 }
 
 // NewStoreWithAttachments は、文書を dir に、その添付を attachments の中の「文書の ID」のフォルダに置く Store を返す。
@@ -255,7 +257,11 @@ func (s *Store) listAttachments(id string, raw document) ([]Attachment, error) {
 }
 
 func (s *Store) openFile(id, name string) (*os.File, Attachment, error) {
-	f, err := os.Open(filepath.Join(s.attachDir, id, name))
+	path, err := filepath.Abs(filepath.Join(s.attachDir, id, name))
+	if err != nil {
+		return nil, Attachment{}, err
+	}
+	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, Attachment{}, ErrAttachmentNotFound
 	}
@@ -267,6 +273,7 @@ func (s *Store) openFile(id, name string) (*os.File, Attachment, error) {
 		f.Close()
 		return nil, Attachment{}, err
 	}
+	a.Path = path
 	return f, a, nil
 }
 

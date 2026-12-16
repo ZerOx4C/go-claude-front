@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"go-claude-front/internal/ask"
+	"go-claude-front/internal/attach"
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/pipeline"
@@ -73,6 +74,9 @@ const system = `あなたは開発の要望をタスクに分ける担当です�
 今のタスクと修正指示を渡されたら、指示に要る分だけを直す。変えないタスクは答えに含めない。
 - 足すタスクは add、書き換えるタスクは change、消すタスクは delete に id で書く。
 - change には、変えない項目も含めて書き換えたあとの全体を書く。`
+
+// attachRules は添付のある要望のときだけ、システムプロンプトに足す決まり。
+const attachRules = `- 実装に要る添付は、どれを何に使うかを、ファイル名を挙げてタスクの body に書く。作業する人にも同じ添付が渡る。`
 
 // answer は Claude の答え。形は schema で決める。
 type answer struct {
@@ -147,9 +151,10 @@ func (p Planner) Plan(ctx context.Context, in pipeline.Input) (pipeline.Plan, er
 		return pipeline.Plan{}, err
 	}
 
+	files := in.Request.Attachments
 	req := claude.Request{
-		Label: "tasking", Model: p.Model, System: system, Schema: sc, Dir: dir,
-		Tools: []string{"Read", "Grep", "Glob"}, Keep: true,
+		Label: "tasking", Model: p.Model, System: attach.System(system, attachRules, files), Schema: sc, Dir: dir,
+		Tools: []string{"Read", "Grep", "Glob"}, AddDirs: attach.Dirs(files), Keep: true,
 		Resume: in.Request.Session, Prompt: prompt(in, repos),
 	}
 	var out answer
@@ -192,14 +197,17 @@ func prompt(in pipeline.Input, repos []repo) string {
 		}
 	}
 	fmt.Fprintf(&b, "\n# 要望\n\n<request>\n%s\n</request>\n", in.Request.Body)
+	attach.Write(&b, in.Request.Attachments)
 	ask.WriteAnswers(&b, in.Request.Questions)
 	writeRevision(&b, in, true)
 	return b.String()
 }
 
 // followUp は前の会話の続きの依頼文を返す。要望、リポジトリの一覧、タスクの本文は会話の中にあるので省く。
+// 添付は編集されていることがあるので、今の一覧を渡し直す。
 func followUp(in pipeline.Input) string {
 	var b strings.Builder
+	attach.Write(&b, in.Request.Attachments)
 	ask.WriteAnswers(&b, in.Request.Questions)
 	writeRevision(&b, in, false)
 	b.WriteString("\n続けてください。\n")
