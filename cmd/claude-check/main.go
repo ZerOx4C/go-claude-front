@@ -27,7 +27,7 @@ func main() {
 		fmt.Println("  -", filepath.Base(filepath.Dir(r)))
 	}
 
-	c, err := claude.New(cfg.Claude.Options())
+	c, err := claude.New(cfg.ClaudeOptions())
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -50,5 +50,5 @@ func main() {
 	fmt.Printf("答え: %s(モデル %s、%.1f 秒)\n", out.Answer, cfg.Claude.Models.Naming, res.Duration.Seconds())
 	fmt.Printf("トークン: 入力 %d、キャッシュ書き込み %d、キャッシュ読み出し %d、出力 %d(定価換算 $%.5f)\n",
 		u.Input, u.CacheWrite, u.CacheRead, u.Output, res.SessionCostUSD)
-	fmt.Println("記録:", cfg.Claude.UsageLog)
+	fmt.Println("記録:", cfg.Data.UsageLog)
 }

@@ -23,15 +23,39 @@ type Config struct {
 	Addr string
 	// DevMode が true のとき、画面ファイルを embed ではなくディスクから配信する(DEV_MODE=1)。
 	DevMode bool
-	// RequestsDir は要望の文書を置くフォルダ(config.yaml の requests_dir、既定 "data/requests")。
-	RequestsDir string
-	// TasksDir はタスクの文書を置くフォルダ(config.yaml の tasks_dir、既定 "data/tasks")。
-	TasksDir string
+	Data    Data
 	// WorkspaceDir は対象リポジトリを並べて置いているフォルダ(config.yaml の workspace_dir、既定 "..")。
 	WorkspaceDir string
-	// WorktreesDir はタスクごとの作業フォルダを置くフォルダ(config.yaml の worktrees_dir、既定 "data/worktrees")。
-	WorktreesDir string
 	Claude       Claude
+}
+
+// Data はアプリが作るファイルの置き場所。どれもデータフォルダ(config.yaml の data_dir、既定 "data")の中にある。
+type Data struct {
+	// Requests と Tasks は要望とタスクの文書を置くフォルダ。
+	Requests, Tasks string
+	// Worktrees はタスクごとの作業フォルダ(git worktree)を置くフォルダ。
+	Worktrees string
+	// Screenshots は検証で撮った画面の画像を、検証が終わるまで置くフォルダ。
+	Screenshots string
+	// WebView は WebView2 のキャッシュなどを置くフォルダ。
+	WebView string
+	// Log はウィンドウで動かすときのログ。
+	Log string
+	// UsageLog は Claude の使用量を追記するファイル。
+	UsageLog string
+}
+
+// dataIn は、データフォルダを dir にしたときの置き場所を返す。
+func dataIn(dir string) Data {
+	return Data{
+		Requests:    filepath.Join(dir, "requests"),
+		Tasks:       filepath.Join(dir, "tasks"),
+		Worktrees:   filepath.Join(dir, "worktrees"),
+		Screenshots: filepath.Join(dir, "screenshots"),
+		WebView:     filepath.Join(dir, "webview"),
+		Log:         filepath.Join(dir, "go-claude-front.log"),
+		UsageLog:    filepath.Join(dir, "claude-usage.jsonl"),
+	}
 }
 
 // Claude は claude コマンドの呼び出しの設定(config.yaml の claude)。
@@ -48,9 +72,7 @@ type Claude struct {
 	// 作業は長くかかるので、命名やタスク化を待たせないよう別に数える。
 	WorkTimeout     time.Duration
 	WorkMaxParallel int
-	// UsageLog は使用量を追記するファイル。
-	UsageLog string
-	Models   Models
+	Models          Models
 }
 
 // Models は処理ごとに使うモデル。
@@ -66,23 +88,21 @@ type Models struct {
 	Verifying string `yaml:"verifying"`
 }
 
-// Options は claude.New に渡す設定を返す。
-func (c Claude) Options() claude.Options {
-	return claude.Options{Command: c.Command, Timeout: c.Timeout, MaxParallel: c.MaxParallel, UsageLog: c.UsageLog}
+// ClaudeOptions は claude.New に渡す設定を返す。
+func (c Config) ClaudeOptions() claude.Options {
+	return claude.Options{Command: c.Claude.Command, Timeout: c.Claude.Timeout, MaxParallel: c.Claude.MaxParallel, UsageLog: c.Data.UsageLog}
 }
 
 // WorkOptions はタスクの実装と検証に使う Client の設定を返す。
-func (c Claude) WorkOptions() claude.Options {
-	return claude.Options{Command: c.Command, Timeout: c.WorkTimeout, MaxParallel: c.WorkMaxParallel, UsageLog: c.UsageLog}
+func (c Config) WorkOptions() claude.Options {
+	return claude.Options{Command: c.Claude.Command, Timeout: c.Claude.WorkTimeout, MaxParallel: c.Claude.WorkMaxParallel, UsageLog: c.Data.UsageLog}
 }
 
 // file は config.yaml の中身。書かれていない項目は既定値を使う。
 type file struct {
 	// 相対パスは config.yaml のあるフォルダから数える。
-	RequestsDir  string `yaml:"requests_dir"`
-	TasksDir     string `yaml:"tasks_dir"`
+	DataDir      string `yaml:"data_dir"`
 	WorkspaceDir string `yaml:"workspace_dir"`
-	WorktreesDir string `yaml:"worktrees_dir"`
 	Claude       struct {
 		Enabled         bool   `yaml:"enabled"`
 		Command         string `yaml:"command"`
@@ -90,7 +110,6 @@ type file struct {
 		MaxParallel     int    `yaml:"max_parallel"`
 		WorkTimeout     string `yaml:"work_timeout"`
 		WorkMaxParallel int    `yaml:"work_max_parallel"`
-		UsageLog        string `yaml:"usage_log"`
 		Models          Models `yaml:"models"`
 	} `yaml:"claude"`
 }
@@ -100,17 +119,14 @@ func Load(path string) (Config, error) {
 	cfg := Config{
 		Addr:         getEnv("CLAUDE_FRONT_ADDR", "127.0.0.1:8080"),
 		DevMode:      os.Getenv("DEV_MODE") == "1",
-		RequestsDir:  filepath.Join("data", "requests"),
-		TasksDir:     filepath.Join("data", "tasks"),
+		Data:         dataIn("data"),
 		WorkspaceDir: "..",
-		WorktreesDir: filepath.Join("data", "worktrees"),
 		Claude: Claude{
 			Command:         "claude",
 			Timeout:         10 * time.Minute,
 			MaxParallel:     2,
 			WorkTimeout:     time.Hour,
 			WorkMaxParallel: 2,
-			UsageLog:        filepath.Join("data", "claude-usage.jsonl"),
 			Models:          Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "opus"},
 		},
 	}
@@ -126,17 +142,11 @@ func Load(path string) (Config, error) {
 	if err := yaml.Unmarshal(data, &f); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if f.RequestsDir != "" {
-		cfg.RequestsDir = resolve(filepath.Dir(path), f.RequestsDir)
-	}
-	if f.TasksDir != "" {
-		cfg.TasksDir = resolve(filepath.Dir(path), f.TasksDir)
+	if f.DataDir != "" {
+		cfg.Data = dataIn(resolve(filepath.Dir(path), f.DataDir))
 	}
 	if f.WorkspaceDir != "" {
 		cfg.WorkspaceDir = resolve(filepath.Dir(path), f.WorkspaceDir)
-	}
-	if f.WorktreesDir != "" {
-		cfg.WorktreesDir = resolve(filepath.Dir(path), f.WorktreesDir)
 	}
 	cfg.Claude.Enabled = f.Claude.Enabled
 	if f.Claude.Command != "" {
@@ -166,9 +176,6 @@ func Load(path string) (Config, error) {
 		if n.value > 0 {
 			*n.to = n.value
 		}
-	}
-	if f.Claude.UsageLog != "" {
-		cfg.Claude.UsageLog = resolve(filepath.Dir(path), f.Claude.UsageLog)
 	}
 	m, models := f.Claude.Models, &cfg.Claude.Models
 	for _, v := range []struct {

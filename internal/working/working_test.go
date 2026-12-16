@@ -79,7 +79,7 @@ func setup(t *testing.T, steps ...step) *env {
 	}
 	e.id = it.ID
 	e.f = &fakeRunner{t: t, steps: steps}
-	e.w, err = New(e.f, e.store, Models{Standard: "std", Hard: "hard", Verify: "ver"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"))
+	e.w, err = New(e.f, e.store, Models{Standard: "std", Hard: "hard", Verify: "ver"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"), filepath.Join(dir, "shots"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,5 +408,37 @@ func TestBadRepo(t *testing.T) {
 		if _, err := e.w.Work(context.Background(), d); err == nil {
 			t.Errorf("%v should fail", repos)
 		}
+	}
+}
+
+func TestVerifyScreenshots(t *testing.T) {
+	var shots string
+	check := func(req claude.Request) (string, error) {
+		shots = req.AddDir
+		if files, err := os.ReadDir(shots); err != nil || len(files) != 0 {
+			t.Errorf("screenshots = %v, %v", files, err)
+		}
+		if !strings.Contains(req.Prompt, filepath.ToSlash(shots)) {
+			t.Errorf("prompt = %s", req.Prompt)
+		}
+		return passed, os.WriteFile(filepath.Join(shots, "a.png"), nil, 0o644)
+	}
+	var e *env
+	e = setup(t, func(req claude.Request) (string, error) {
+		e.commit(req.Dir, "a.txt", "1\n")
+		return implemented, nil
+	}, check)
+	// 前の検証が残した画像は、始める前に消す。
+	old := filepath.Join(e.w.screenshots, e.id)
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.write(old, "old.png", "")
+	e.mustFinish("a.txt", "1\n")
+	if shots != old {
+		t.Errorf("AddDir = %q, want %q", shots, old)
+	}
+	if _, err := os.Stat(shots); !os.IsNotExist(err) {
+		t.Errorf("screenshots remain: %v", err)
 	}
 }

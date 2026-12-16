@@ -16,7 +16,7 @@ run: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウで開く
 run-browser: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウを開かず、ブラウザから使う
 	DEV_MODE=1 CLAUDE_FRONT_ADDR=127.0.0.1:8085 ./bin/go-claude-front-dev$(GOEXE) -browser
 
-# Windowsでは、起動したときに黒い画面が出ないようにする。ログは data/go-claude-front.log で見る。
+# Windowsでは、起動したときに黒い画面が出ないようにする。ログはデータフォルダの go-claude-front.log で見る。
 build: ## bin/ へビルドする
 	go build $(if $(GOEXE),-ldflags "-H windowsgui") -o bin/go-claude-front$(GOEXE) ./cmd/server
 

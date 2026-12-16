@@ -55,7 +55,8 @@ type Worker struct {
 	store  Store
 	models Models
 	// workspace はリポジトリを並べて置いているフォルダ。worktrees は作業フォルダを置くフォルダ。
-	workspace, worktrees string
+	// screenshots は検証で撮った画像を、タスクごとのフォルダに分けて置くフォルダ。
+	workspace, worktrees, screenshots string
 
 	mu sync.Mutex
 	// locks はリポジトリごとの鍵。worktree の追加や取り込みを、同じリポジトリで同時に行わない。
@@ -63,7 +64,7 @@ type Worker struct {
 }
 
 // New は Worker を返す。
-func New(runner Runner, store Store, models Models, workspace, worktrees string) (*Worker, error) {
+func New(runner Runner, store Store, models Models, workspace, worktrees, screenshots string) (*Worker, error) {
 	workspace, err := filepath.Abs(workspace)
 	if err != nil {
 		return nil, err
@@ -72,7 +73,11 @@ func New(runner Runner, store Store, models Models, workspace, worktrees string)
 	if err != nil {
 		return nil, err
 	}
-	return &Worker{runner: runner, store: store, models: models, workspace: workspace, worktrees: worktrees, locks: map[string]*sync.Mutex{}}, nil
+	screenshots, err = filepath.Abs(screenshots)
+	if err != nil {
+		return nil, err
+	}
+	return &Worker{runner: runner, store: store, models: models, workspace: workspace, worktrees: worktrees, screenshots: screenshots, locks: map[string]*sync.Mutex{}}, nil
 }
 
 // lock はリポジトリ repo の鍵をかけ、外す関数を返す。
@@ -361,13 +366,26 @@ func (j *job) verify(ctx context.Context, commit string) (verifyAnswer, error) {
 	if err != nil {
 		return verifyAnswer{}, err
 	}
+	// 前の検証が途中で止まって残した画像を、今回のものと取り違えさせない。
+	shots := filepath.Join(j.screenshots, j.task.ID)
+	if err := os.RemoveAll(shots); err != nil {
+		return verifyAnswer{}, err
+	}
+	if err := os.MkdirAll(shots, 0o755); err != nil {
+		return verifyAnswer{}, err
+	}
+	defer func() {
+		if err := os.RemoveAll(shots); err != nil {
+			log.Printf("working: remove %s: %v", shots, err)
+		}
+	}()
 	var b strings.Builder
-	fmt.Fprintf(&b, "基準のブランチ: %s\n\n# タスク\n\n<task>\n# %s\n\n%s\n</task>\n", j.tree.Main, j.task.Title, j.task.Body)
+	fmt.Fprintf(&b, "基準のブランチ: %s\n画像フォルダ: %s\n\n# タスク\n\n<task>\n# %s\n\n%s\n</task>\n", j.tree.Main, filepath.ToSlash(shots), j.task.Title, j.task.Body)
 	ask.WriteAnswers(&b, j.task.Questions)
 	var out verifyAnswer
 	_, err = j.runner.Run(ctx, claude.Request{
 		Label: "verify", Model: j.models.Verify, System: verifySystem, Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
-		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true,
+		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true, AddDir: shots,
 	}, &out)
 	if err != nil {
 		return verifyAnswer{}, err

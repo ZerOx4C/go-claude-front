@@ -34,18 +34,20 @@ import (
 
 const appName = "go-claude-front"
 
-// ウィンドウで動かすときのログと、WebView2 のキャッシュなどの置き場所。
-var (
-	logPath     = filepath.Join("data", appName+".log")
-	webViewPath = filepath.Join("data", "webview")
-)
-
 func main() {
 	browser := flag.Bool("browser", !window.Supported, "ウィンドウを開かず、ブラウザから使う")
 	flag.Parse()
 	enterConfigDir()
+	// 設定は作業フォルダの config.yaml から読む。無ければ既定値で動く。
+	cfg, cfgErr := config.Load(config.DefaultPath)
+	if cfgErr != nil {
+		cfgErr = fmt.Errorf("config: %w", cfgErr)
+	}
 	if *browser {
-		if err := run(serve); err != nil {
+		if cfgErr != nil {
+			log.Fatal(cfgErr)
+		}
+		if err := run(cfg, serve); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -54,14 +56,22 @@ func main() {
 	if window.Raise(appName) {
 		return
 	}
-	if err := logToFile(logPath); err != nil {
+	if cfgErr != nil {
+		fail(cfgErr)
+	}
+	if err := logToFile(cfg.Data.Log); err != nil {
 		log.Printf("log file: %v", err)
 	}
-	if err := run(openWindow); err != nil {
-		log.Print(err)
-		window.Alert(appName, err.Error())
-		os.Exit(1)
+	if err := run(cfg, openWindow(cfg.Data.WebView)); err != nil {
+		fail(err)
 	}
+}
+
+// fail はエラーをログとダイアログに出して終わる。
+func fail(err error) {
+	log.Print(err)
+	window.Alert(appName, err.Error())
+	os.Exit(1)
 }
 
 // enterConfigDir は、作業フォルダに config.yaml が無ければ、実行ファイルのあるフォルダかその上の、
@@ -101,36 +111,34 @@ func serve(ctx context.Context, _ string, _ *pipeline.Runner) error {
 	return nil
 }
 
-// openWindow は url をウィンドウで開き、閉じられるか ctx が終わるまで待つ。
-func openWindow(ctx context.Context, url string, runner *pipeline.Runner) error {
-	data, err := filepath.Abs(webViewPath)
-	if err != nil {
-		return err
-	}
-	return window.Run(ctx, window.Options{Title: appName, URL: url, DataPath: data, ConfirmClose: func() string {
-		if n := runner.Active(); n > 0 {
-			return fmt.Sprintf("処理中の要望・タスクが%d件あります。中断して終了しますか？", n)
+// openWindow は、url をウィンドウで開き、閉じられるか ctx が終わるまで待つ関数を返す。
+// WebView2 のキャッシュなどは webView に置く。
+func openWindow(webView string) func(context.Context, string, *pipeline.Runner) error {
+	return func(ctx context.Context, url string, runner *pipeline.Runner) error {
+		data, err := filepath.Abs(webView)
+		if err != nil {
+			return err
 		}
-		return ""
-	}})
+		return window.Run(ctx, window.Options{Title: appName, URL: url, DataPath: data, ConfirmClose: func() string {
+			if n := runner.Active(); n > 0 {
+				return fmt.Sprintf("処理中の要望・タスクが%d件あります。中断して終了しますか？", n)
+			}
+			return ""
+		}})
+	}
 }
 
 // run はサーバーを始めて show を呼び、show が戻ったら処理中のものを中断してから戻る。
 // Ctrl+C などで終了を求められたら、show に渡す ctx を終わらせる。
-func run(show func(ctx context.Context, url string, runner *pipeline.Runner) error) error {
+func run(cfg config.Config, show func(ctx context.Context, url string, runner *pipeline.Runner) error) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	// 設定は作業フォルダの config.yaml から読む。無ければ既定値で動く。
-	cfg, err := config.Load(config.DefaultPath)
-	if err != nil {
-		return fmt.Errorf("config: %w", err)
-	}
 
 	var staticFS fs.FS
 	if cfg.DevMode {
 		staticFS = os.DirFS("web/static")
 	} else {
+		var err error
 		staticFS, err = web.StaticFS()
 		if err != nil {
 			return fmt.Errorf("static files: %w", err)
@@ -142,22 +150,22 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 	var planner pipeline.Planner = pipeline.DummyPlanner{Delay: 5 * time.Second}
 	var worker pipeline.Worker = pipeline.DummyWorker{Delay: 5 * time.Second}
 	discard := func(docs.Detail) {} // 消したタスクの作業フォルダを片付ける
-	reqStore := docs.NewStore(cfg.RequestsDir)
-	taskStore := docs.NewStore(cfg.TasksDir)
+	reqStore := docs.NewStore(cfg.Data.Requests)
+	taskStore := docs.NewStore(cfg.Data.Tasks)
 	if cfg.Claude.Enabled {
-		client, err := claude.New(cfg.Claude.Options())
+		client, err := claude.New(cfg.ClaudeOptions())
 		if err != nil {
 			return err
 		}
 		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
 		planner = tasking.Planner{Runner: client, Model: cfg.Claude.Models.Tasking, Workspace: cfg.WorkspaceDir}
 
-		workClient, err := claude.New(cfg.Claude.WorkOptions())
+		workClient, err := claude.New(cfg.WorkOptions())
 		if err != nil {
 			return err
 		}
 		m := cfg.Claude.Models
-		w, err := working.New(workClient, taskStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying}, cfg.WorkspaceDir, cfg.WorktreesDir)
+		w, err := working.New(workClient, taskStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying}, cfg.WorkspaceDir, cfg.Data.Worktrees, cfg.Data.Screenshots)
 		if err != nil {
 			return err
 		}
@@ -299,7 +307,7 @@ func run(show func(ctx context.Context, url string, runner *pipeline.Runner) err
 	}))
 
 	url := localURL(ln.Addr())
-	log.Printf("listening on %s (dev mode: %v, requests dir: %s, tasks dir: %s)", url, cfg.DevMode, cfg.RequestsDir, cfg.TasksDir)
+	log.Printf("listening on %s (dev mode: %v, requests dir: %s, tasks dir: %s)", url, cfg.DevMode, cfg.Data.Requests, cfg.Data.Tasks)
 	srv := &http.Server{Handler: mux}
 	serveErr := make(chan error, 1)
 	go func() {

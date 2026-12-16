@@ -1,5 +1,5 @@
 /bin/
-# 要望などの文書の置き場所(CLAUDE_FRONT_DATA_DIR の既定値)
+# 要望などの文書の置き場所(config.yaml の data_dir の既定値)
 /data/
 # 環境ごとの設定。config.example.yaml を複製して作る
 /config.yaml

@@ -44,6 +44,8 @@ type Request struct {
 	Write bool
 	// Dir は作業フォルダ。ファイルのツールはこの中だけを読める。空ならこのプロセスの作業フォルダ。
 	Dir string
+	// AddDir は、Dir のほかにファイルのツールで扱えるようにするフォルダ。空なら足さない。
+	AddDir string
 	// Resume は続きから始める会話の ID。空なら新しい会話にする。会話を始めたときと同じ Dir を指定する。
 	Resume string
 	// Keep が true なら、あとで Resume できるように会話を保存する。
@@ -244,6 +246,9 @@ func args(req Request) []string {
 		a = append(a, "--restricted", "--permission-mode", "auto", "--disallowedTools=Bash(git push *)",
 			// コミットメッセージに Co-Authored-By を付けさせない。
 			"--settings", `{"attribution":{"commit":"","pr":""}}`)
+	}
+	if req.AddDir != "" {
+		a = append(a, "--add-dir="+req.AddDir)
 	}
 	if req.Resume != "" {
 		a = append(a, "--resume", req.Resume)

@@ -107,11 +107,11 @@ func TestRun(t *testing.T) {
 		t.Errorf("args = %q", out.Args)
 	}
 	r := req()
-	r.Write = true
+	r.Write, r.AddDir = true, "shots"
 	if _, err := c.Run(context.Background(), r, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") {
+	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") || !slices.Contains(out.Args, "--add-dir=shots") {
 		t.Errorf("write args = %q", out.Args)
 	}
 
