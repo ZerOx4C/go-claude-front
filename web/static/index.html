@@ -16,13 +16,11 @@
   <section class="panel">
     <header class="panel-header">
       <h2><i class="ti ti-flag" aria-hidden="true"></i>要望</h2>
-      <div class="panel-actions">
-        <button id="request-filter" type="button" class="icon-button" popovertarget="request-filter-menu" aria-label="要望の絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
-        <a href="#/requests/new" class="button icon-button" aria-label="要望を追加" title="要望を追加"><i class="ti ti-plus" aria-hidden="true"></i></a>
-      </div>
+      <button id="request-filter" type="button" class="icon-button" popovertarget="request-filter-menu" aria-label="要望の絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
     </header>
     <div id="request-filter-menu" class="menu" role="group" aria-label="要望の絞り込み" popover></div>
     <p id="request-error" class="error" hidden></p>
+    <a href="#/requests/new" class="doc-add"><i class="ti ti-plus" aria-hidden="true"></i>要望を追加</a>
     <p id="request-empty" class="empty" hidden></p>
     <ul id="request-list" class="doc-list"></ul>
   </section>
@@ -31,8 +29,8 @@
     <header class="panel-header">
       <h2><i class="ti ti-clipboard-check" aria-hidden="true"></i>タスク</h2>
       <div class="panel-actions">
-        <button id="task-filter" type="button" class="icon-button" popovertarget="task-filter-menu" aria-label="タスクの絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
         <button id="task-play" type="button" class="icon-button" aria-label="タスクの自動開始" aria-pressed="false" hidden><i class="ti ti-player-play" aria-hidden="true"></i></button>
+        <button id="task-filter" type="button" class="icon-button" popovertarget="task-filter-menu" aria-label="タスクの絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
       </div>
     </header>
     <div id="task-filter-menu" class="menu" role="group" aria-label="タスクの絞り込み" popover></div>
