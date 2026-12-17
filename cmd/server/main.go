@@ -235,6 +235,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	monitor := limits.New(limits.DefaultCredentials(), limits.DefaultURL, limits.DefaultInterval)
 	go monitor.Run(work)
 
+	viewTask := taskView(reqStore)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, plainView))
@@ -245,25 +246,17 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	mux.HandleFunc("GET /api/requests/{id}/attachments/{attachment}", requests.attachment)
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
 	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, plainView, runner.AnswerRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, taskView, runner.AnswerTask))
+	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, viewTask, runner.AnswerTask))
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
 	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, plainView, runner.StartRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, taskView, runner.RetryTask))
-	// 承認待ちの要望を承認するか、修正指示 {"instruction": "..."} を出す。
+	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.RetryTask))
+	// 承認待ちの要望を承認するか、配下のタスクに保存した修正指示の反映を始める。
 	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, plainView, runner.Approve))
-	mux.HandleFunc("POST /api/requests/{id}/revise", func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Instruction string `json:"instruction"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		startHandler(reqStore, plainView, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
-	})
+	mux.HandleFunc("POST /api/requests/{id}/revise", reviseHandler(reqStore, runner))
+	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(taskStore, viewTask, runner.SaveRevision))
 	// 完了の要望・タスクをアーカイブする。関係する完了の文書も一緒にアーカイブできる。
 	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqStore, plainView, runner.ArchiveRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(taskStore, taskView, runner.ArchiveTask))
+	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(taskStore, viewTask, runner.ArchiveTask))
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
 	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +273,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	})
 	// タスクは見るのと、承認待ち・未着手・失敗のものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
-	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore, taskView))
+	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore, viewTask))
 	mux.HandleFunc("DELETE /api/tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		task, err := taskStore.Get(id)
@@ -292,6 +285,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 			return
 		}
 		discard(task)
+		runner.DropOrphanRevisions(task.Request)
 		// 残りのタスクがすべて完了していれば、要望を完了にする。
 		// 消したタスクに依存していたタスクは、始められるようになる。
 		runner.CheckRequestDone(task.Request)
@@ -370,19 +364,41 @@ type view func(docs.Detail) any
 // plainView は文書をそのまま返す。
 func plainView(d docs.Detail) any { return d }
 
-// taskView はタスクに、本文の Markdown を整形した HTML を添える。整形できなければ添えず、画面は本文を書かれたまま出す。
-func taskView(d docs.Detail) any {
-	out := struct {
-		docs.Detail
-		BodyHTML *string `json:"bodyHtml,omitempty"`
-	}{Detail: d}
-	html, err := markdown.ToHTML(d.Body)
-	if err != nil {
-		log.Printf("render %s: %v", d.ID, err)
+// taskView はタスクに、本文の Markdown を整形した HTML と、reqs の要望に保存した未反映の修正指示を添える view を返す。
+// 本文を整形できなければ HTML は添えず、画面は本文を書かれたまま出す。
+func taskView(reqs *docs.Store) view {
+	return func(d docs.Detail) any {
+		out := struct {
+			docs.Detail
+			BodyHTML *string `json:"bodyHtml,omitempty"`
+			Revision string  `json:"revision,omitempty"`
+		}{Detail: d, Revision: pendingRevision(reqs, d.Item)}
+		html, err := markdown.ToHTML(d.Body)
+		if err != nil {
+			log.Printf("render %s: %v", d.ID, err)
+			return out
+		}
+		out.BodyHTML = &html
 		return out
 	}
-	out.BodyHTML = &html
-	return out
+}
+
+// pendingRevision は承認待ちのタスクへの未反映の修正指示を返す。無ければ空文字を返す。
+func pendingRevision(reqs *docs.Store, task docs.Item) string {
+	if task.Status != docs.StatusReview {
+		return ""
+	}
+	req, err := reqs.Get(task.Request)
+	if err != nil {
+		log.Printf("revision of %s: %v", task.ID, err)
+		return ""
+	}
+	for _, r := range req.PendingRevisions() {
+		if r.Task == task.ID {
+			return r.Text
+		}
+	}
+	return ""
 }
 
 func getHandler(s *docs.Store, v view) http.HandlerFunc {
@@ -453,6 +469,36 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 	}
 }
 
+// reviseHandler は、要望の配下のタスクに保存した修正指示をまとめて反映し始め、進めたあとの要望を返す。
+// 受け取る JSON は {}。要望全体への指示も一緒に出すときは {"instruction": "..."}。
+func reviseHandler(s *docs.Store, runner *pipeline.Runner) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Instruction string `json:"instruction"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		startHandler(s, plainView, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
+	}
+}
+
+// revisionHandler は承認待ちのタスクへの修正指示を save で保存し、保存したあとのタスクを返す。
+// 受け取る JSON は {"instruction": "..."}。空白だけなら指示を消す。項目が無いときは、誤って消さないように断る。
+func revisionHandler(s *docs.Store, v view, save func(id, text string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Instruction *string `json:"instruction"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil || in.Instruction == nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		startHandler(s, v, func(id string) error { return save(id, *in.Instruction) })(w, r)
+	}
+}
+
 // archiveHandler は文書を archive でアーカイブし、アーカイブしたあとの文書を返す。
 // 受け取る JSON は、一緒にアーカイブする関係する文書を指す {"request": true, "tasks": ["ID"]}。無ければ {}。
 func archiveHandler(s *docs.Store, v view, archive func(string, pipeline.Related) error) http.HandlerFunc {
@@ -510,6 +556,8 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 		http.Error(w, "対象リポジトリの名前に、改行や「,」は使えません", http.StatusBadRequest)
 	case errors.Is(err, docs.ErrEmptyRevision):
 		http.Error(w, "修正指示を入力してください", http.StatusBadRequest)
+	case errors.Is(err, docs.ErrPendingRevision):
+		http.Error(w, "タスクへの修正指示が残っています。反映するか消してから承認してください", http.StatusConflict)
 	case errors.Is(err, pipeline.ErrNoTasks):
 		http.Error(w, "タスクが1件もありません", http.StatusConflict)
 	case errors.Is(err, docs.ErrAttachmentNotFound):

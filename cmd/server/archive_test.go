@@ -18,7 +18,7 @@ func TestArchiveAPI(t *testing.T) {
 	runner := pipeline.NewRunner(context.Background(), reqs, tasks, pipeline.DummyPlanner{}, pipeline.DummyWorker{})
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqs, plainView, runner.ArchiveRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(tasks, taskView, runner.ArchiveTask))
+	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(tasks, taskView(reqs), runner.ArchiveTask))
 	post := func(path, body string) (int, string) {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(body)))

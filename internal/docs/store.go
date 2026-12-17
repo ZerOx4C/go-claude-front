@@ -107,7 +107,7 @@ type Detail struct {
 	Body string `json:"body"`
 	// Questions は文書に記録した質問。回答済みのものも含む。
 	Questions []Question `json:"questions"`
-	// Revisions は要望に出した修正指示。古い順。
+	// Revisions は要望に出した修正指示。古い順。タスクごとの書きかけも含む。
 	Revisions []Revision `json:"revisions,omitempty"`
 	// Reports はタスクの作業の記録。古い順。
 	Reports []Report `json:"reports,omitempty"`

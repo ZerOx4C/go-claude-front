@@ -49,7 +49,7 @@ type Plan struct {
 // Input は Planner に渡すもの。
 type Input struct {
 	// Request は要望。Questions にはそれまでの質問と回答が入っている。
-	// PendingRevision() が空でなければ、その指示に沿って Tasks を直す。空なら、初めてタスクに分ける。
+	// PendingRevisions() があれば、それらの指示に沿って Tasks を直す。無ければ、初めてタスクに分ける。
 	Request docs.Detail
 	// Tasks は要望の今のタスク。作った順。
 	Tasks []docs.Detail
@@ -64,7 +64,8 @@ type Planner interface {
 
 // DummyPlanner は Claude を使わないときの Planner。画面の動きを確かめられるよう、決まった案を返す。
 // 初めてなら、仮の質問をしてから、要望と同じ名前と本文のタスクを1件作る。依存先には、ほかの要望のタスクを1件選ぶ。
-// 修正指示があれば、最初のタスクの本文に指示を書き足し、ほかにもタスクがあれば最後の1件を消し、無ければ1件足す。
+// タスクへの修正指示は、そのタスクの本文に書き足す。要望全体への修正指示は、最初のタスクの本文に書き足したうえで、
+// 最後のタスクに指示が無ければ消し、あれば(タスクが1件だけのときも)1件足す。
 type DummyPlanner struct {
 	Delay time.Duration
 }
@@ -75,8 +76,8 @@ func (d DummyPlanner) Plan(ctx context.Context, in Input) (Plan, error) {
 		return Plan{}, err
 	}
 	const repo = "dummy-repo"
-	req, revision := in.Request, in.Request.PendingRevision()
-	if revision == "" {
+	req, revisions := in.Request, in.Request.PendingRevisions()
+	if len(revisions) == 0 {
 		if len(req.Questions) == 0 {
 			return Plan{Questions: dummyQuestions("タスクの分け方")}, nil
 		}
@@ -87,17 +88,34 @@ func (d DummyPlanner) Plan(ctx context.Context, in Input) (Plan, error) {
 		return Plan{Add: []Draft{draft}}, nil
 	}
 
-	var plan Plan
-	if len(in.Tasks) > 0 {
-		t := in.Tasks[0]
-		plan.Change = []Change{{ID: t.ID, Draft: Draft{
-			Title: t.Title, Body: t.Body + "\n\n（仮の修正）" + revision, Repo: repo, Difficulty: t.Difficulty, Depends: t.Depends,
-		}}}
+	whole := ""
+	notes := map[string]string{} // タスクの ID から、本文に書き足すもの
+	note := func(id, text string) { notes[id] += "\n\n（仮の修正）" + text }
+	for _, r := range revisions {
+		if r.Task != "" {
+			note(r.Task, r.Text)
+			continue
+		}
+		whole = r.Text
+		if len(in.Tasks) > 0 {
+			note(in.Tasks[0].ID, r.Text)
+		}
 	}
-	if len(in.Tasks) > 1 {
-		plan.Delete = []string{in.Tasks[len(in.Tasks)-1].ID}
+	var plan Plan
+	for _, t := range in.Tasks {
+		if notes[t.ID] != "" {
+			plan.Change = append(plan.Change, Change{ID: t.ID, Draft: Draft{
+				Title: t.Title, Body: t.Body + notes[t.ID], Repo: repo, Difficulty: t.Difficulty, Depends: t.Depends,
+			}})
+		}
+	}
+	if whole == "" {
+		return plan, nil
+	}
+	if n := len(in.Tasks); n > 1 && notes[in.Tasks[n-1].ID] == "" {
+		plan.Delete = []string{in.Tasks[n-1].ID}
 	} else {
-		plan.Add = []Draft{{Key: "1", Title: "（仮の追加）" + req.Title, Slug: "test-slug", Body: revision, Repo: repo, Difficulty: docs.DifficultyHard}}
+		plan.Add = []Draft{{Key: "1", Title: "（仮の追加）" + req.Title, Slug: "test-slug", Body: whole, Repo: repo, Difficulty: docs.DifficultyHard}}
 	}
 	return plan, nil
 }
@@ -106,14 +124,14 @@ func (d DummyPlanner) Plan(ctx context.Context, in Input) (Plan, error) {
 // 質問が返ってきたら記録して asking にする。再開は AnswerRequest から。
 //
 // 失敗したら理由を記録する。初めてのタスク化なら failed にし、やり直すときは最初から分け直す。
-// 修正指示の反映なら review に戻す。タスクは残っているので、指示を出し直すことも、そのまま承認することもできる。
+// 修正指示の反映なら review に戻す。タスクと指示は残っているので、指示を直して出し直せる。
 func (r *Runner) runRequest(id string) {
 	req, err := r.requests.Get(id)
 	if err != nil {
 		log.Printf("tasking %s: %v", id, err)
 		return
 	}
-	revising := req.PendingRevision() != ""
+	revising := len(req.PendingRevisions()) > 0
 	asked, err := r.plan(req, revising)
 	if err == nil {
 		if asked {
@@ -140,6 +158,8 @@ func (r *Runner) runRequest(id string) {
 	if err := r.requests.Fail(id, docs.StatusTasking, to, reason+err.Error()); err != nil {
 		log.Printf("tasking %s: record failure: %v", id, err)
 	}
+	// 反映のあいだに利用者が消したタスクへの指示は、書き直す場所が無いので残さない。
+	r.DropOrphanRevisions(id)
 }
 
 // plan は Planner の案をタスクに反映する。質問を記録して asking にしたら true を返す。
@@ -182,6 +202,16 @@ func (r *Runner) plan(req docs.Detail, revising bool) (asked bool, err error) {
 	}
 	if err := checkPlan(plan, in); err != nil {
 		return false, err
+	}
+	if len(plan.Add) == 0 {
+		// 案を待つあいだに利用者が消したタスクもあるので、今のタスクで数える。
+		now, err := r.tasksOf(req.ID)
+		if err != nil {
+			return false, err
+		}
+		if !slices.ContainsFunc(now, func(t docs.Item) bool { return !slices.Contains(plan.Delete, t.ID) }) {
+			return false, errors.New("タスクが1件も残らない案でした")
+		}
 	}
 	return false, r.apply(req.ID, plan, in.Tasks)
 }
@@ -366,8 +396,51 @@ func (r *Runner) discard(taskIDs []string) {
 	}
 }
 
-// ReviseRequest は承認待ちの要望 id に修正指示 text を記録し、タスクを直し始める。直し終わりは待たない。
+// SaveRevision は承認待ちのタスク taskID への修正指示を保存する。空白だけなら指示なしに戻す。タスクはまだ直さない。
+// タスクか元の要望が承認待ちでなければ docs.ErrStatusChanged を返す。
+func (r *Runner) SaveRevision(taskID, text string) error {
+	task, err := r.tasks.Get(taskID)
+	if err != nil {
+		return err
+	}
+	// タスクが承認待ちでなくなるのは、要望が承認されたあとだけなので、要望の側は書き込みと同じロックの中で確かめれば足りる。
+	if task.Status != docs.StatusReview {
+		return docs.ErrStatusChanged
+	}
+	return r.requests.SaveRevision(task.Request, task.ID, task.Title, text)
+}
+
+// DropOrphanRevisions は承認待ちの要望 id から、消えたタスクへの未反映の修正指示を消す。
+// 残すと、書き直すことも消すこともできず、承認できなくなる。タスクを削除したあとに呼ぶ。
+func (r *Runner) DropOrphanRevisions(id string) {
+	if id == "" {
+		return
+	}
+	req, err := r.requests.Get(id)
+	if err != nil {
+		if !errors.Is(err, docs.ErrNotFound) {
+			log.Printf("drop revisions %s: %v", id, err)
+		}
+		return
+	}
+	for _, rev := range req.PendingRevisions() {
+		if rev.Task == "" {
+			continue
+		}
+		if _, err := r.tasks.Get(rev.Task); !errors.Is(err, docs.ErrNotFound) {
+			continue
+		}
+		// 反映中なら何もしない。反映に失敗したときに runRequest が消す。
+		if err := r.requests.SaveRevision(id, rev.Task, "", ""); err != nil && !errors.Is(err, docs.ErrStatusChanged) {
+			log.Printf("drop revisions %s: %v", id, err)
+		}
+	}
+}
+
+// ReviseRequest は承認待ちの要望 id の、保存済みの修正指示をまとめてタスクに反映し始める。直し終わりは待たない。
+// text は要望全体への指示。空でなければ記録し、一緒に反映する。
 func (r *Runner) ReviseRequest(id, text string) error {
+	r.DropOrphanRevisions(id)
 	if err := r.requests.RequestRevision(id, text); err != nil {
 		return err
 	}
@@ -379,6 +452,7 @@ func (r *Runner) ReviseRequest(id, text string) error {
 var ErrNoTasks = errors.New("no tasks")
 
 // Approve は承認待ちの要望 id を tasked にし、そのタスクを open にする。再生モードなら、始められるタスクを始める。
+// タスクへの修正指示が残っていれば docs.ErrPendingRevision を返す。
 func (r *Runner) Approve(id string) error {
 	tasks, err := r.tasksOf(id)
 	if err != nil {
@@ -387,8 +461,9 @@ func (r *Runner) Approve(id string) error {
 	if len(tasks) == 0 {
 		return ErrNoTasks
 	}
+	r.DropOrphanRevisions(id)
 	// 要望を先に進める。タスクを open にする途中で止まったら、次の起動の Resume で続ける。
-	if err := r.requests.SetStatus(id, docs.StatusReview, docs.StatusTasked); err != nil {
+	if err := r.requests.Approve(id); err != nil {
 		return err
 	}
 	if err := r.openTasks(id); err != nil {

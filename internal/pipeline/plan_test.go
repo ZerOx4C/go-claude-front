@@ -78,7 +78,7 @@ func TestRevise(t *testing.T) {
 			return Plan{Questions: []docs.Question{{Text: "どこまで?"}}}, nil
 		}
 		return Plan{
-			Add:    []Draft{{Key: "n", Title: "追加", Slug: "added", Body: in.Request.PendingRevision(), Repo: "r2"}},
+			Add:    []Draft{{Key: "n", Title: "追加", Slug: "added", Body: in.Request.PendingRevisions()[0].Text, Repo: "r2"}},
 			Change: []Change{{ID: in.Tasks[1].ID, Draft: Draft{Title: "変更", Body: "新しい本文", Repo: "r1", Depends: []string{"n", in.Tasks[0].ID}}}},
 			Delete: []string{in.Tasks[0].ID},
 		}, nil
@@ -164,6 +164,7 @@ func TestBadPlans(t *testing.T) {
 		"知らない依存先": {func([]docs.Detail) Plan {
 			return Plan{Add: []Draft{with(func(d *Draft) { d.Depends = []string{"none"} })}}
 		}, "none"},
+		"全部消す": {func(ts []docs.Detail) Plan { return Plan{Delete: []string{ts[0].ID, ts[1].ID, ts[0].ID}} }, "1件も残らない"},
 		"循環": {func(ts []docs.Detail) Plan {
 			return Plan{Change: []Change{{ID: ts[0].ID, Draft: Draft{Title: "x", Depends: []string{ts[1].ID}}}}}
 		}, "循環"},
@@ -181,7 +182,7 @@ func TestBadPlans(t *testing.T) {
 			e.wait(t, 1)
 			// 修正に失敗したら、タスクはそのままで承認待ちに戻る。会話は続けない。
 			d, _ := e.reqs.Get(id)
-			if d.Status != docs.StatusReview || !strings.Contains(d.Error, tt.want) || d.PendingRevision() != "指示1" || d.Session != "" {
+			if d.Status != docs.StatusReview || !strings.Contains(d.Error, tt.want) || !slices.Equal(d.PendingRevisions(), []docs.Revision{{Text: "指示1"}}) || d.Session != "" {
 				t.Errorf("request = %+v", d)
 			}
 			got, _ := e.r.tasksOf(id)

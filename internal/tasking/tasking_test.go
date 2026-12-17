@@ -251,3 +251,51 @@ func TestPlanAttachments(t *testing.T) {
 		t.Errorf("req = %+v", r)
 	}
 }
+
+// 修正指示は、会話の続きでも始め直すときでも、対象のタスクと結び付けて渡す。
+func TestPlanRevisionsByTask(t *testing.T) {
+	in := pipeline.Input{
+		Request: docs.Detail{Session: "old", Revisions: []docs.Revision{
+			{Task: "gone", Title: "消えたタスク", Text: "前の指示", Applied: true},
+			{Task: "c1", Title: "一つ目", Text: "指示1"},
+			{Task: "c2", Title: "二つ目", Text: "指示2"},
+			{Text: "全体の指示"},
+		}},
+		Tasks: []docs.Detail{{Item: docs.Item{ID: "c1", Title: "一つ目"}}, {Item: docs.Item{ID: "c2", Title: "二つ目"}}},
+	}
+	f := &fakeRunner{replies: []any{errors.New("No conversation found"), oneTask}}
+	if _, err := (Planner{Runner: f, Workspace: workspace(t)}).Plan(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	const pending = `
+# 修正指示
+
+タスク「一つ目」(id: c1)への指示:
+<revision>
+指示1
+</revision>
+
+タスク「二つ目」(id: c2)への指示:
+<revision>
+指示2
+</revision>
+
+要望全体への指示:
+<revision>
+全体の指示
+</revision>
+`
+	const applied = `
+# 反映済みの修正指示
+
+タスク「消えたタスク」(id: gone)への指示:
+<revision>
+前の指示
+</revision>
+`
+	for i, r := range f.reqs {
+		if !strings.Contains(r.Prompt, pending) || strings.Contains(r.Prompt, applied) != (i == 1) {
+			t.Errorf("prompt %d:\n%s", i, r.Prompt)
+		}
+	}
+}

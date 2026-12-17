@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"go-claude-front/internal/ask"
@@ -71,7 +72,10 @@ const system = `あなたは開発の要望をタスクに分ける担当です�
 
 # 修正指示
 
-今のタスクと修正指示を渡されたら、指示に要る分だけを直す。変えないタスクは答えに含めない。
+今のタスクと修正指示を渡されたら、すべての指示に沿って、指示に要る分だけを直す。変えないタスクは答えに含めない。
+- 指示には、対象のタスクの名前とid、または要望全体のどちらへのものかを添えてある。名前は指示を書いたときのもの。idが今のタスクに無ければ、そのタスクはもう消えている。
+- タスクへの指示でも、その内容に要るなら、ほかのタスクを足す、書き換える、消すをしてよい。
+- 要望のタスクが1件も無くなる答えは返さない。
 - 足すタスクは add、書き換えるタスクは change、消すタスクは delete に id で書く。
 - change には、変えない項目も含めて書き換えたあとの全体を書く。`
 
@@ -198,7 +202,7 @@ func prompt(in pipeline.Input, repos []repo) string {
 	}
 	fmt.Fprintf(&b, "\n# 要望\n\n<request>\n%s\n</request>\n", in.Request.Body)
 	// 修正指示の段階の repos は、タスクの対象を合わせたもので、利用者の選択ではない。
-	if len(in.Request.Repos) > 0 && in.Request.PendingRevision() == "" {
+	if len(in.Request.Repos) > 0 && len(in.Request.PendingRevisions()) == 0 {
 		b.WriteString("\n# 利用者が選んだ対象リポジトリ\n\n")
 		for _, r := range in.Request.Repos {
 			fmt.Fprintf(&b, "- %s\n", r)
@@ -223,8 +227,8 @@ func followUp(in pipeline.Input) string {
 
 // writeRevision は今のタスクと修正指示を書く。full が false なら、タスクの本文を省く。
 func writeRevision(b *strings.Builder, in pipeline.Input, full bool) {
-	revision := in.Request.PendingRevision()
-	if revision == "" {
+	pending := in.Request.PendingRevisions()
+	if len(pending) == 0 {
 		return
 	}
 	b.WriteString("\n# 今のタスク\n\n")
@@ -238,13 +242,26 @@ func writeRevision(b *strings.Builder, in pipeline.Input, full bool) {
 			fmt.Fprintf(b, "<body>\n%s\n</body>\n", t.Body)
 		}
 	}
-	if full && len(in.Request.Revisions) > 1 {
-		b.WriteString("\n# 反映済みの修正指示\n\n")
-		for _, r := range in.Request.Revisions[:len(in.Request.Revisions)-1] {
-			fmt.Fprintf(b, "<revision>\n%s\n</revision>\n", r.Text)
-		}
+	if full {
+		applied := slices.DeleteFunc(slices.Clone(in.Request.Revisions), func(r docs.Revision) bool { return !r.Applied })
+		writeRevisionList(b, "反映済みの修正指示", applied)
 	}
-	fmt.Fprintf(b, "\n# 修正指示\n\n<revision>\n%s\n</revision>\n", revision)
+	writeRevisionList(b, "修正指示", pending)
+}
+
+// writeRevisionList は見出し heading の下に、修正指示を対象のタスクと一緒に書く。list が空なら何も書かない。
+func writeRevisionList(b *strings.Builder, heading string, list []docs.Revision) {
+	if len(list) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n# %s\n", heading)
+	for _, r := range list {
+		target := "要望全体"
+		if r.Task != "" {
+			target = fmt.Sprintf("タスク「%s」(id: %s)", r.Title, r.Task)
+		}
+		fmt.Fprintf(b, "\n%sへの指示:\n<revision>\n%s\n</revision>\n", target, r.Text)
+	}
 }
 
 // repo はワークスペースに置かれているリポジトリ。
