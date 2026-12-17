@@ -43,6 +43,10 @@
 <main id="page-request-form" class="page" hidden>
   <form id="request-form" class="page-inner">
     <h2 id="request-form-heading">要望を追加</h2>
+    <div class="detail-links form-repos">
+      <span>対象リポジトリ:<button id="request-repos-button" type="button" popovertarget="request-repos-menu" aria-label="対象リポジトリを設定">設定</button></span>
+      <ul id="request-repos" class="detail-links-list"></ul>
+    </div>
     <textarea id="request-body" name="body" rows="14" aria-label="内容" placeholder="要望の内容を書いてください。"></textarea>
     <div id="request-attachments" class="attachments" role="group" aria-label="添付ファイル" tabindex="0">
       <button id="request-attach" type="button" class="attachment-add" aria-label="ファイルを添付" title="ファイルを添付(このエリアへの貼り付けでも追加できます)"></button>
@@ -55,6 +59,8 @@
       <button id="request-submit" type="submit" class="primary">追加</button>
     </div>
   </form>
+  <!-- フォームの中の label の見た目が移らないように、メニューはフォームの外に置く。 -->
+  <div id="request-repos-menu" class="menu" role="group" aria-label="対象リポジトリ" popover></div>
 </main>
 
 <main id="page-request" class="page" hidden>

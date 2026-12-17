@@ -88,6 +88,39 @@ func TestPlanFirst(t *testing.T) {
 	}
 }
 
+func TestPlanSelectedRepos(t *testing.T) {
+	const heading = "# 利用者が選んだ対象リポジトリ\n\n"
+	plan := func(d docs.Detail, replies ...any) []claude.Request {
+		t.Helper()
+		f := &fakeRunner{replies: replies}
+		if _, err := (Planner{Runner: f, Workspace: workspace(t)}).Plan(context.Background(), pipeline.Input{Request: d}); err != nil {
+			t.Fatal(err)
+		}
+		return f.reqs
+	}
+	d := docs.Detail{Item: docs.Item{Repos: []string{"repo-a", "repo-b"}}, Body: "X が欲しい"}
+	req := plan(d, oneTask)[0]
+	if !strings.Contains(req.Prompt, heading+"- repo-a\n- repo-b\n") || !strings.Contains(req.System, "利用者が選んだ対象リポジトリ") {
+		t.Errorf("req = %+v", req)
+	}
+	// 選択は判断の材料なので、選べるリポジトリは絞らない。
+	d.Repos = []string{"repo-b"}
+	if req := plan(d, oneTask)[0]; !strings.Contains(req.Schema, `"enum":["repo-a","repo-b"]`) {
+		t.Errorf("schema = %s", req.Schema)
+	}
+	if req := plan(docs.Detail{Body: "X が欲しい"}, oneTask)[0]; strings.Contains(req.Prompt, "利用者が選んだ") {
+		t.Errorf("prompt = %s", req.Prompt)
+	}
+
+	// 修正指示の段階では、続きでも、会話が消えて始め直すときも書かない。
+	d.Session, d.Revisions = "old", []docs.Revision{{Text: "指示"}}
+	for _, r := range plan(d, errors.New("No conversation found"), oneTask) {
+		if strings.Contains(r.Prompt, "利用者が選んだ") {
+			t.Errorf("prompt = %s", r.Prompt)
+		}
+	}
+}
+
 func TestPlanQuestions(t *testing.T) {
 	f := &fakeRunner{replies: []any{`{"questions":[{"question":"どちら?","multiple":true,"options":["A","B","A"]}],"add":[],"change":[],"delete":[]}`}}
 	plan, err := Planner{Runner: f, Workspace: workspace(t)}.Plan(context.Background(), pipeline.Input{})

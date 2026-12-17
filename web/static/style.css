@@ -105,6 +105,12 @@ button.attachment-remove .ti { margin: 0; }
 /* 要望とタスクを繋ぐリンク。見出しの右に、リンクを左揃えで縦に並べる。見出しが何行あっても、リンクの左端をそろえる。 */
 .detail-links { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 0.5rem; color: #555; font-size: 0.9em; }
 .detail-links-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+/* 要望のフォームの対象リポジトリ。詳細と同じ並びにし、見出しの後ろのボタンと名前の文字の位置をそろえる。 */
+.form-repos { align-items: baseline; }
+.form-repos button { margin-left: 0.3rem; padding: 0.05rem 0.5rem; }
+/* 左寄りのボタンから開くので、左端をそろえて右へ開く。 */
+#request-repos-menu { position-area: bottom span-right; }
+#request-repos-menu .empty { padding: 0.35rem 0.5rem; color: #666; }
 .detail-body:empty::before { content: "本文はありません。"; color: #888; }
 
 /* Markdown を整形した本文。長いコードと幅の広い表は、その中だけを横にスクロールさせる。 */

@@ -404,6 +404,8 @@ func writeStoreError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, naming.ErrEmpty), errors.Is(err, docs.ErrEmptyTitle):
 		http.Error(w, "内容を入力してください", http.StatusBadRequest)
+	case errors.Is(err, docs.ErrInvalidRepo):
+		http.Error(w, "対象リポジトリの名前に、改行や「,」は使えません", http.StatusBadRequest)
 	case errors.Is(err, docs.ErrEmptyRevision):
 		http.Error(w, "修正指示を入力してください", http.StatusBadRequest)
 	case errors.Is(err, pipeline.ErrNoTasks):

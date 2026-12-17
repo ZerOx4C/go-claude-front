@@ -104,6 +104,7 @@ async function loadList(kind) {
   try {
     kind.items = await api(kind.api);
     updateRepoOptions(kind);
+    updateFormRepoOptions();
     renderList(kind);
     kind.error.hidden = true;
   } catch (e) {
@@ -654,6 +655,71 @@ let editingId = null;
 // フォームを開くたびに増やす。前に開いたときの読み込みの結果を、開き直したフォームに入れないようにする。
 let formGeneration = 0;
 
+// ---- 要望の対象リポジトリ ----
+
+const formReposMenu = document.getElementById("request-repos-menu");
+const formReposList = document.getElementById("request-repos");
+const formReposEmpty = document.createElement("p");
+formReposEmpty.className = "empty";
+formReposEmpty.textContent = "選べる対象リポジトリはまだありません。";
+formReposMenu.append(formReposEmpty);
+const formRepoChecks = new Map(); // リポジトリの名前からチェックボックスの label を引く
+let selectedRepos = new Set();
+// 編集している要望に記録済みの対象リポジトリ。一覧より先に読めても、選択を外しても、選択肢に残す。
+let savedRepos = [];
+
+// 選択肢を、すべての要望とタスクの対象リポジトリに合わせる。一覧の絞り込みには左右されない。
+// メニューを開いたまま読み直してもフォーカスを失わないように、増減した分だけを足し引きする。
+function updateFormRepoOptions() {
+  const items = Object.values(KINDS).flatMap((kind) => kind.items);
+  const repos = [...new Set([...items.flatMap((it) => it.repos || []), ...savedRepos])].sort((a, b) => a.localeCompare(b));
+  for (const [repo, label] of formRepoChecks) {
+    if (repos.includes(repo)) continue;
+    label.remove();
+    formRepoChecks.delete(repo);
+  }
+  repos.forEach((repo, i) => {
+    if (formRepoChecks.has(repo)) return;
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = repo;
+    check.addEventListener("change", () => {
+      if (check.checked) selectedRepos.add(repo);
+      else selectedRepos.delete(repo);
+      renderFormRepos();
+    });
+    const name = document.createElement("span");
+    name.className = "menu-repo";
+    name.textContent = repo;
+    label.append(check, name);
+    formRepoChecks.set(repo, label);
+    formReposMenu.insertBefore(label, formReposMenu.children[i] ?? null);
+  });
+  formReposEmpty.hidden = repos.length > 0;
+  renderFormRepos();
+}
+
+// 選んでいる対象リポジトリを、チェックボックスと名前の並びに反映する。
+function renderFormRepos() {
+  for (const [repo, label] of formRepoChecks) label.querySelector("input").checked = selectedRepos.has(repo);
+  formReposList.replaceChildren(...[...formRepoChecks.keys()]
+    .filter((repo) => selectedRepos.has(repo))
+    .sort((a, b) => a.localeCompare(b))
+    .map((repo) => {
+      const li = document.createElement("li");
+      li.textContent = repo;
+      return li;
+    }));
+}
+
+// 対象リポジトリの選択を repos にする。
+function setFormRepos(repos) {
+  savedRepos = repos;
+  selectedRepos = new Set(repos);
+  updateFormRepoOptions();
+}
+
 // ---- 要望の添付 ----
 
 const attachmentArea = document.getElementById("request-attachments");
@@ -767,6 +833,7 @@ async function showForm(id) {
   const generation = ++formGeneration;
   form.reset();
   clearAttachments();
+  setFormRepos([]);
   formError.hidden = true;
   editingId = id ?? null;
   setHeading(formHeading, KINDS.request, id ? "要望を編集" : "要望を追加");
@@ -780,6 +847,7 @@ async function showForm(id) {
       if (generation !== formGeneration) return;
       showSavedAttachments(request);
       bodyInput.value = request.body;
+      setFormRepos(request.repos || []);
       if (!isEditable(request.status)) {
         submitButton.disabled = true;
         showError(formError, "未着手か失敗した要望だけ編集できます。");
@@ -808,6 +876,7 @@ form.addEventListener("submit", async (e) => {
   submitButton.textContent = id ? "保存中…" : "追加中…";
   const data = new FormData();
   data.append("body", bodyInput.value);
+  for (const repo of selectedRepos) data.append("repos", repo);
   for (const removed of removedIds) data.append("remove", removed);
   for (const { file } of attachments) {
     if (file) data.append("files", file);
@@ -855,6 +924,7 @@ async function route() {
     const m = location.hash.match(pattern);
     if (!m) continue;
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
+    formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
     // フォームを離れたら添付を捨てて、サムネイルの object URL を解放する。
     if (page !== "page-request-form") {
       formGeneration++;

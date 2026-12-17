@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"go-claude-front/internal/slug"
 )
@@ -55,6 +56,8 @@ var (
 	ErrNotAsking = errors.New("not asking")
 	// ErrStatusChanged は SetStatus で、文書のステータスが想定と違っていたときのエラー。
 	ErrStatusChanged = errors.New("status changed")
+	// ErrInvalidRepo は、フロントマターに記録できない対象リポジトリの名前を渡したときのエラー。
+	ErrInvalidRepo = errors.New("invalid repository name")
 )
 
 // validID は ID に使える文字。パスの区切りや「..」で dir の外を指せないようにする。
@@ -156,9 +159,27 @@ func (s *Store) List() ([]Item, error) {
 // Field はフロントマターの1行。
 type Field struct{ Key, Value string }
 
-// ReposField は対象リポジトリ repos を記録する行を返す。
+// ReposField は対象リポジトリ repos を記録する行を返す。repos が空なら値も空にし、行を残さない。
 func ReposField(repos ...string) Field {
+	if len(repos) == 0 {
+		return Field{Key: "repos"}
+	}
 	return Field{Key: "repos", Value: formatList(repos)}
+}
+
+// CleanRepos は外から受け取った対象リポジトリの名前を、記録できる形にする。前後の空白を除き、空と重複は捨てる。
+// 改行などの制御文字か、一覧の区切りの「,」を含む名前があれば ErrInvalidRepo を返す。
+func CleanRepos(repos []string) ([]string, error) {
+	var list []string
+	for _, r := range repos {
+		if strings.ContainsFunc(r, func(c rune) bool { return c == ',' || unicode.IsControl(c) }) {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidRepo, r)
+		}
+		if r = strings.TrimSpace(r); r != "" && !slices.Contains(list, r) {
+			list = append(list, r)
+		}
+	}
+	return list, nil
 }
 
 // Add は文書を open で保存し、保存したものを返す。書き方は Propose と同じ。
@@ -167,8 +188,9 @@ func (s *Store) Add(title, slug, body string, extra ...Field) (Item, error) {
 }
 
 // AddWithFiles は、st に受け取った添付を付けて文書を open で保存する。失敗したら、文書も添付も残さない。
-func (s *Store) AddWithFiles(title, slug, body string, st *Staging) (Item, error) {
-	return s.add(StatusOpen, title, slug, body, nil, st)
+// extra の扱いは Propose と同じ。
+func (s *Store) AddWithFiles(title, slug, body string, st *Staging, extra ...Field) (Item, error) {
+	return s.add(StatusOpen, title, slug, body, extra, st)
 }
 
 // Propose は文書を review(承認待ち)で保存し、保存したものを返す。extra はフロントマターの status の後ろに足す行。値が空のものは足さない。
@@ -291,7 +313,8 @@ func (s *Store) Update(id, title, body string) (Detail, error) {
 
 // UpdateWithFiles は Update に加えて、添付のうち ID が remove のものを消し、st に受け取ったものを足す。
 // remove に無い添付が1件でもあれば ErrAttachmentNotFound を返す。失敗したら、本文も添付も変えない。
-func (s *Store) UpdateWithFiles(id, title, body string, remove []string, st *Staging) (Detail, error) {
+// fields に渡したフロントマターの行は書き換える。値が空のものは行を消す。
+func (s *Store) UpdateWithFiles(id, title, body string, remove []string, st *Staging, fields ...Field) (Detail, error) {
 	title, body, err := cleanInput(title, body)
 	if err != nil {
 		return Detail{}, err
@@ -318,6 +341,9 @@ func (s *Store) UpdateWithFiles(id, title, body string, remove []string, st *Sta
 	}
 	raw.set("title", title)
 	raw.body = body
+	for _, f := range fields {
+		raw.setField(f)
+	}
 	field, err := attachmentsField(append(names, added...))
 	if err == nil {
 		raw.setField(field)
@@ -331,7 +357,7 @@ func (s *Store) UpdateWithFiles(id, title, body string, remove []string, st *Sta
 	if len(remove) > 0 {
 		s.removeFiles(id, remove)
 	}
-	d.Title, d.Body = title, body
+	d.Title, d.Body, d.Repos = title, body, parseList(raw.get("repos"))
 	if d.Attachments, err = s.listAttachments(id, raw); err != nil {
 		return Detail{}, err
 	}

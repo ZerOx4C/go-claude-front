@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -185,6 +186,43 @@ func TestRequestWithoutAttachments(t *testing.T) {
 	}
 	if d := s.detail(it.ID); d.Body != "直した" || s.files() != 1 {
 		t.Fatalf("detail = %+v", d)
+	}
+}
+
+func TestRequestRepos(t *testing.T) {
+	s := newTestServer(t, maxUpload)
+	id := s.create("body", "本文", "repos", "repo-a", "repos", "repo-b", "repos", "repo-a")
+	want := []string{"repo-a", "repo-b"}
+	// タスク化を始める時点で記録されている。
+	if d := s.detail(id); !slices.Equal(d.Repos, want) || len(s.started) != 1 || !slices.Equal(s.started[0].Repos, want) {
+		t.Fatalf("detail = %+v, started = %+v", d, s.started)
+	}
+
+	res, body := s.form("PUT", "/api/requests/"+id, "body", "本文", "repos", "repo-c")
+	if d := s.detail(id); res.StatusCode != http.StatusOK || !strings.Contains(body, `"repos":["repo-c"]`) || !slices.Equal(d.Repos, []string{"repo-c"}) {
+		t.Fatalf("update: %d %s", res.StatusCode, body)
+	}
+
+	// 記録の形式を壊す名前は断り、何も変えない。
+	for _, name := range []string{"a\nstatus: done", "a\r", "a,b"} {
+		for method, path := range map[string]string{"POST": "/api/requests", "PUT": "/api/requests/" + id} {
+			res, body := s.form(method, path, "body", "x", "repos", name, "files:a.txt", "a")
+			if d := s.detail(id); res.StatusCode != http.StatusBadRequest || d.Body != "本文" || s.files() != 1 || len(s.started) != 1 {
+				t.Errorf("%s %q: %d %s", method, name, res.StatusCode, body)
+			}
+		}
+	}
+
+	// すべて外すと repos の行が残らない。
+	if res, body := s.do("PUT", "/api/requests/"+id, "application/json", strings.NewReader(`{"body":"本文","repos":[]}`)); res.StatusCode != http.StatusOK {
+		t.Fatalf("clear: %d %s", res.StatusCode, body)
+	}
+	none := s.create("body", "選ばない")
+	for _, id := range []string{id, none} {
+		data, err := os.ReadFile(filepath.Join(s.dir, "requests", id+".md"))
+		if err != nil || strings.Contains(string(data), "repos") {
+			t.Errorf("%s: %v\n%s", id, err, data)
+		}
 	}
 }
 

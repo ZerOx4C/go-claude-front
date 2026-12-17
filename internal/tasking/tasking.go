@@ -35,7 +35,7 @@ const system = `あなたは開発の要望をタスクに分ける担当です�
 
 # 進め方
 
-1. 要望の内容とリポジトリの一覧から、対象のリポジトリを決める。
+1. 要望の内容とリポジトリの一覧から、対象のリポジトリを決める。「利用者が選んだ対象リポジトリ」があれば、要望の内容と合わせて判断の材料にする。
 2. 対象のリポジトリだけを軽く調べる。CLAUDE.md があれば先に読む。関係しそうなファイルや仕組みを特定し、変更箇所の見当がつけば止める。実装方針までは詰めない。検索は対象のリポジトリのフォルダに絞り、要る所だけを読む。
 3. 要望の文面とコードからは決められず、答えによってタスクが変わることがあれば、questions に書いて返す。このとき add、change、delete は空にする。コードを見れば分かることや、どちらでもよいことは質問しない。
 4. 無ければ、タスクを返す。questions は空にする。
@@ -197,6 +197,13 @@ func prompt(in pipeline.Input, repos []repo) string {
 		}
 	}
 	fmt.Fprintf(&b, "\n# 要望\n\n<request>\n%s\n</request>\n", in.Request.Body)
+	// 修正指示の段階の repos は、タスクの対象を合わせたもので、利用者の選択ではない。
+	if len(in.Request.Repos) > 0 && in.Request.PendingRevision() == "" {
+		b.WriteString("\n# 利用者が選んだ対象リポジトリ\n\n")
+		for _, r := range in.Request.Repos {
+			fmt.Fprintf(&b, "- %s\n", r)
+		}
+	}
 	attach.Write(&b, in.Request.Attachments)
 	ask.WriteAnswers(&b, in.Request.Questions)
 	writeRevision(&b, in, true)

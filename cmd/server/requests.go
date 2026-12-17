@@ -36,6 +36,8 @@ type requestAPI struct {
 // requestInput は要望の追加・編集で受け取る内容。
 type requestInput struct {
 	Body string `json:"body"`
+	// Repos は利用者が選んだ対象リポジトリ。編集では記録済みのものをこれに置き換える。
+	Repos []string `json:"repos"`
 	// Remove は編集で消す添付の ID。追加では使わない。
 	Remove []string `json:"remove"`
 	// files は受け取った添付。使い終えたら Close する。
@@ -54,7 +56,7 @@ func (a requestAPI) add(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "name request", err)
 		return
 	}
-	created, err := a.store.AddWithFiles(name.Title, name.Slug, in.Body, in.files)
+	created, err := a.store.AddWithFiles(name.Title, name.Slug, in.Body, in.files, docs.ReposField(in.Repos...))
 	if err != nil {
 		writeStoreError(w, "add request", err)
 		return
@@ -94,7 +96,7 @@ func (a requestAPI) update(w http.ResponseWriter, r *http.Request) {
 		}
 		title = name.Title
 	}
-	d, err := a.store.UpdateWithFiles(id, title, in.Body, in.Remove, in.files)
+	d, err := a.store.UpdateWithFiles(id, title, in.Body, in.Remove, in.files, docs.ReposField(in.Repos...))
 	if err != nil {
 		writeStoreError(w, "update request", err)
 		return
@@ -130,8 +132,8 @@ func (a requestAPI) attachment(w http.ResponseWriter, r *http.Request) {
 
 // decode は要望の追加・編集の内容を読む。本文は文書に保存する形(改行は LF、前後の空白なし)にする。
 // 受け取る形は次のどちらか。読めなければエラーを返して false を返す。files はどの場合も nil にしない。
-//   - JSON の {"body": "本文", "remove": ["消す添付の ID"]}
-//   - multipart/form-data の body(本文)、remove(消す添付の ID。何個でも)、files(添付。何個でも)
+//   - JSON の {"body": "本文", "repos": ["対象リポジトリ"], "remove": ["消す添付の ID"]}
+//   - multipart/form-data の body(本文)、repos(対象リポジトリ。何個でも)、remove(消す添付の ID。何個でも)、files(添付。何個でも)
 func (a requestAPI) decode(w http.ResponseWriter, r *http.Request) (requestInput, bool) {
 	in := requestInput{files: a.store.NewStaging()}
 	if t, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); t == "multipart/form-data" {
@@ -144,6 +146,12 @@ func (a requestAPI) decode(w http.ResponseWriter, r *http.Request) (requestInput
 		return in, false
 	}
 	in.Body = strings.TrimSpace(strings.ReplaceAll(in.Body, "\r\n", "\n"))
+	repos, err := docs.CleanRepos(in.Repos)
+	if err != nil {
+		writeStoreError(w, "read request", err)
+		return in, false
+	}
+	in.Repos = repos
 	return in, true
 }
 
@@ -176,7 +184,7 @@ func (a requestAPI) readForm(r *http.Request, in *requestInput) error {
 			if err := in.files.Save(part.FileName(), part); err != nil {
 				return err
 			}
-		case "body", "remove":
+		case "body", "repos", "remove":
 			value, err := io.ReadAll(io.LimitReader(part, maxBody+1))
 			if err != nil {
 				return err
@@ -184,9 +192,12 @@ func (a requestAPI) readForm(r *http.Request, in *requestInput) error {
 			if len(value) > maxBody {
 				return errFieldTooLarge
 			}
-			if part.FormName() == "body" {
+			switch part.FormName() {
+			case "body":
 				in.Body = string(value)
-			} else {
+			case "repos":
+				in.Repos = append(in.Repos, string(value))
+			default:
 				in.Remove = append(in.Remove, string(value))
 			}
 		}
