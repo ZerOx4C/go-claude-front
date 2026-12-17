@@ -1,7 +1,7 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗", archived: "アーカイブ" };
 
 // タスクの difficulty の値を画面の表示名にする。
 const DIFFICULTY_LABELS = { standard: "標準", hard: "難しい" };
@@ -12,14 +12,14 @@ const POLL_INTERVAL = 1000;
 // 一覧の絞り込みのプリセット。押すと、has が true を返す状態だけを選ぶ。
 const FILTER_PRESETS = [
   { label: "すべて", has: () => true },
-  { label: "未完了", has: (status) => status !== "done" },
+  { label: "未完了", has: (status) => status !== "done" && status !== "archived" },
   { label: "完了", has: (status) => status === "done" },
 ];
 
 // 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手か失敗なら削除でき、タスクは承認待ちでも削除できる。
 const KINDS = {
-  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "review", "tasked", "done"] },
-  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "asking", "failed", "done"] },
+  request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "review", "tasked", "done", "archived"] },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "asking", "failed", "done", "archived"] },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -29,7 +29,8 @@ for (const [key, kind] of Object.entries(KINDS)) {
   kind.items = [];
   kind.filterButton = document.getElementById(key + "-filter");
   kind.filterMenu = document.getElementById(key + "-filter-menu");
-  kind.shown = new Set(kind.statuses); // 一覧に出す状態
+  // 一覧に出す状態。アーカイブしたものは、選ぶまで隠す。
+  kind.shown = new Set(kind.statuses.filter((status) => status !== "archived"));
   kind.repos = []; // 絞り込みの選択肢にするリポジトリ
   // 選択を外したリポジトリ。外した方を覚えるので、新しく現れたリポジトリは選択済みになる。
   kind.hiddenRepos = new Set();
@@ -120,7 +121,7 @@ function isShown(kind, item) {
 // 一覧に出す状態なら true を返す。知らない状態は未完了とみなし、未完了の状態がすべて選ばれているときに出す。
 function isStatusShown(kind, status) {
   if (kind.statuses.includes(status)) return kind.shown.has(status);
-  return kind.statuses.every((s) => s === "done" || kind.shown.has(s));
+  return kind.statuses.every((s) => s === "done" || s === "archived" || kind.shown.has(s));
 }
 
 // 対象リポジトリのどれかが選ばれていれば true を返す。対象リポジトリが未定の項目は、選択肢がすべて選ばれているときに出す。
@@ -248,10 +249,11 @@ function updateRepoOptions(kind) {
 }
 
 // 選んでいる状態とリポジトリをメニューとボタンに反映する。隠しているものがあるあいだは、ボタンを緑にする。
+// アーカイブは最初から隠すので、それだけを隠しているあいだは緑にしない。
 function renderFilter(kind) {
   for (const check of kind.statusChecks) check.checked = kind.shown.has(check.value);
   for (const [repo, check] of kind.repoChecks) check.checked = !kind.hiddenRepos.has(repo);
-  const filtering = kind.shown.size < kind.statuses.length || isRepoFiltering(kind);
+  const filtering = kind.statuses.some((s) => s !== "archived" && !kind.shown.has(s)) || isRepoFiltering(kind);
   kind.filterButton.classList.toggle("active", filtering);
   kind.filterButton.title = kind.noun + "の絞り込み: " + (filtering ? "有効" : "無効");
 }
@@ -314,7 +316,7 @@ class DetailView {
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       approve: $("detail-approve"), review: $("review"), revisionList: $("revision-list"), revisionInput: $("revision-input"),
       revisionText: $("revision-text"), revisionError: $("revision-error"), reviseButton: $("revise-button"),
-      reports: $("reports"), reportList: $("report-list"),
+      reports: $("reports"), reportList: $("report-list"), archive: $("detail-archive"),
       attachments: $("detail-attachments"), attachmentList: $("attachment-list"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
@@ -322,6 +324,7 @@ class DetailView {
     this.el.del.addEventListener("click", () => this.remove());
     this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
     this.el.approve.addEventListener("click", () => this.approve());
+    this.el.archive.addEventListener("click", () => this.archive());
     this.el.review.addEventListener("submit", (e) => {
       e.preventDefault();
       this.revise();
@@ -352,6 +355,7 @@ class DetailView {
     el.failure.hidden = true;
     el.start.hidden = true;
     el.approve.hidden = true;
+    el.archive.hidden = true;
     el.review.hidden = true;
     el.reports.hidden = true;
     el.edit.hidden = true;
@@ -396,6 +400,7 @@ class DetailView {
     const failed = d.status === "failed";
     el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
     el.start.textContent = failed ? "やり直す" : "タスク化を始める";
+    el.archive.hidden = d.status !== "done";
   }
 
   // 状態の下に、関係する文書へのリンクと対象リポジトリの名前を見出しごとに並べる。
@@ -541,6 +546,38 @@ class DetailView {
     await this.advance(this.el.approve, "/approve", "承認できませんでした");
   }
 
+  // 開いている文書をアーカイブする。一緒にアーカイブできる文書があれば、どうするかを先に尋ねる。
+  async archive() {
+    const id = this.detail.id;
+    const button = this.el.archive;
+    button.disabled = true;
+    this.el.error.hidden = true;
+    try {
+      // 画面の一覧は古いことがあるので、読み直してから関係する文書を探す。
+      const [requests, tasks] = await Promise.all([api(KINDS.request.api), api(KINDS.task.api)]);
+      // 待っているあいだに別のページに移ったら、やめる。
+      const left = () => this.page.hidden || this.detail?.id !== id || document.body.classList.contains("gated");
+      if (left()) return;
+      const related = findRelated(this.kind, this.detail, requests, tasks);
+      let body = {};
+      if (related.length > 0) {
+        const choice = await askArchive(related);
+        if (choice === "" || left()) return;
+        if (choice === "all") {
+          body = {
+            request: related.some(([kind]) => kind === KINDS.request),
+            tasks: related.filter(([kind]) => kind === KINDS.task).map(([, item]) => item.id),
+          };
+        }
+      }
+      await this.advance(button, "/archive", "アーカイブできませんでした", body);
+    } catch (e) {
+      showError(this.el.error, "アーカイブできませんでした: " + e.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async revise() {
     const instruction = this.el.revisionText.value;
     if (instruction.trim() === "") {
@@ -564,6 +601,40 @@ class DetailView {
       this.el.del.disabled = false;
     }
   }
+}
+
+// kind の文書 d と一緒にアーカイブできる文書を、[種類, 一覧の項目] の並びで返す。対象は完了のものだけ。
+// 要望ではその要望から作ったタスク、タスクでは元の要望と、同じ要望から作ったほかのタスク。
+function findRelated(kind, d, requests, tasks) {
+  const requestID = kind === KINDS.request ? d.id : d.request;
+  if (!requestID) return [];
+  const related = [];
+  if (kind === KINDS.task) {
+    related.push(...requests.filter((r) => r.id === requestID).map((r) => [KINDS.request, r]));
+  }
+  // 一覧は新しい順なので、作った順にして並べる。
+  related.push(...tasks.filter((t) => t.request === requestID && !(kind === KINDS.task && t.id === d.id))
+    .reverse().map((t) => [KINDS.task, t]));
+  return related.filter(([, item]) => item.status === "done");
+}
+
+// ---- アーカイブの確認 ----
+
+const archiveDialog = document.getElementById("archive-dialog");
+
+// related も一緒にアーカイブするかを尋ねる。答えは、一緒になら "all"、これだけなら "one"、やめるなら ""。
+function askArchive(related) {
+  document.getElementById("archive-list").replaceChildren(...related.map(([kind, item]) => {
+    const li = document.createElement("li");
+    li.textContent = kind.noun + ": " + item.title;
+    return li;
+  }));
+  // Esc などで閉じたときは returnValue が変わらないので、開く前に空にする。
+  archiveDialog.returnValue = "";
+  archiveDialog.showModal();
+  return new Promise((resolve) => {
+    archiveDialog.addEventListener("close", () => resolve(archiveDialog.returnValue), { once: true });
+  });
 }
 
 function renderQuestion(q, index, asking) {
@@ -1177,6 +1248,7 @@ async function route() {
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
     formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
     viewer.close(); // ブラウザの「戻る」などでページを移ったら、ポップアップも閉じる。
+    archiveDialog.close();
     usagePopup.hidePopover();
     // フォームを離れたら添付を捨てて、サムネイルの object URL を解放する。
     if (page !== "page-request-form") {
@@ -1240,6 +1312,7 @@ function showLogin(state) {
   if (!document.body.classList.contains("gated")) {
     // モーダルを開いたままだと、案内のボタンを押せない。
     viewer.close();
+    archiveDialog.close();
     for (const popup of document.querySelectorAll("[popover]")) popup.hidePopover();
     beforeGate = { focused: document.activeElement, scrollY: window.scrollY };
     document.body.classList.add("gated");

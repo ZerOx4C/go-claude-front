@@ -42,6 +42,8 @@ func TestPlanRecordsFields(t *testing.T) {
 	other = o.ID
 	finished, _ := e.tasks.Add("終わったタスク", "finished", "", docs.Field{Key: "request", Value: "other"})
 	e.tasks.SetStatus(finished.ID, docs.StatusOpen, docs.StatusDone)
+	archived, _ := e.tasks.Add("アーカイブしたタスク", "archived", "", docs.Field{Key: "request", Value: "other"})
+	e.tasks.SetStatus(archived.ID, docs.StatusOpen, docs.StatusArchived)
 
 	req, _ := e.reqs.Add("要望", "test-slug", "")
 	// 途中まで作って止まっていたタスクは、作り直す。

@@ -223,6 +223,9 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 		}
 		startHandler(reqStore, plainView, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
 	})
+	// 完了の要望・タスクをアーカイブする。関係する完了の文書も一緒にアーカイブできる。
+	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqStore, plainView, runner.ArchiveRequest))
+	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(taskStore, taskView, runner.ArchiveTask))
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
 	mux.HandleFunc("GET /api/runner", func(w http.ResponseWriter, r *http.Request) {
@@ -409,6 +412,19 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 			return
 		}
 		writeJSON(w, http.StatusOK, v(d))
+	}
+}
+
+// archiveHandler は文書を archive でアーカイブし、アーカイブしたあとの文書を返す。
+// 受け取る JSON は、一緒にアーカイブする関係する文書を指す {"request": true, "tasks": ["ID"]}。無ければ {}。
+func archiveHandler(s *docs.Store, v view, archive func(string, pipeline.Related) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var related pipeline.Related
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&related); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		startHandler(s, v, func(id string) error { return archive(id, related) })(w, r)
 	}
 }
 

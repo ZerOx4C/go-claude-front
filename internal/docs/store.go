@@ -37,7 +37,15 @@ const (
 	StatusDone = "done"
 	// StatusFailed はタスク化や作業に失敗した状態。理由は Item.Error に入る。利用者がやり直すまで始めない。
 	StatusFailed = "failed"
+	// StatusArchived はアーカイブ済み。完了したものを普段の一覧から外した状態で、ほかの状態には戻さない。
+	StatusArchived = "archived"
 )
+
+// Finished は status が作業を終えた状態(完了かアーカイブ済み)なら true を返す。
+// 依存先や要望の完了を判定するときは、どちらも同じに扱う。
+func Finished(status string) bool {
+	return status == StatusDone || status == StatusArchived
+}
 
 // タスクの難度の値。
 const (

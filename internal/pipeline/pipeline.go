@@ -3,6 +3,7 @@
 // 要望のステータスは open → tasking → review → tasked → done、
 // タスクのステータスは review → open → working → done と移る。
 // 要望はタスクがすべて done になったら done にする。
+// done の要望とタスクは、利用者が archived(アーカイブ済み)にできる。進行の管理では done と同じに扱う。
 //
 // タスクに分け終えた要望と、そのタスクは review(承認待ち)になる。利用者が承認すると tasked と open に進む。
 // 修正指示が出されたら要望を tasking に戻し、タスクを足す・書き換える・消すをしてから、もう一度 review にする。
@@ -106,7 +107,7 @@ func (r *Runner) SetPlaying(playing bool) {
 }
 
 // Schedule は再生モードなら、未着手のタスクのうち依存先がすべて完了したものを始める。
-// 依存先が見つからない(削除された)ときは、完了したものとみなす。
+// アーカイブ済みの依存先も完了したものとする。依存先が見つからない(削除された)ときは、完了したものとみなす。
 // 始めたタスクは working にしてから戻る。タスクが増えたとき、完了したとき、削除したときに呼ぶ。
 func (r *Runner) Schedule() {
 	r.mu.Lock()
@@ -130,7 +131,7 @@ func (r *Runner) Schedule() {
 		}
 		ready := true
 		for _, dep := range t.Depends {
-			if s, ok := status[dep]; ok && s != docs.StatusDone {
+			if s, ok := status[dep]; ok && !docs.Finished(s) {
 				ready = false
 				break
 			}
@@ -253,7 +254,7 @@ func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
 	return nil
 }
 
-// CheckRequestDone は要望 requestID のタスクがすべて完了していれば、要望を done にする。
+// CheckRequestDone は要望 requestID のタスクがすべて完了(アーカイブ済みを含む)していれば、要望を done にする。
 // タスクが1件も無ければ何もしない。タスクの完了のほか、タスクを削除したあとにも呼ぶ。
 func (r *Runner) CheckRequestDone(requestID string) {
 	if requestID == "" {
@@ -269,7 +270,7 @@ func (r *Runner) CheckRequestDone(requestID string) {
 		if t.Request != requestID {
 			continue
 		}
-		if t.Status != docs.StatusDone {
+		if !docs.Finished(t.Status) {
 			return
 		}
 		n++

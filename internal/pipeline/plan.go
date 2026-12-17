@@ -152,7 +152,7 @@ func (r *Runner) plan(req docs.Detail, revising bool) (asked bool, err error) {
 	for _, t := range slices.Backward(list) {
 		switch {
 		case t.Request != req.ID:
-			if t.Status != docs.StatusDone {
+			if !docs.Finished(t.Status) {
 				in.Others = append(in.Others, t)
 			}
 		case revising:

@@ -122,6 +122,20 @@
   <div id="viewer-content" class="viewer-content"></div>
 </dialog>
 
+<!-- 関係する文書も一緒にアーカイブするかの確認。押したボタンの value が returnValue になる。 -->
+<dialog id="archive-dialog" class="confirm-dialog" aria-labelledby="archive-title">
+  <form method="dialog">
+    <h2 id="archive-title">アーカイブ</h2>
+    <p>次の完了したものも一緒にアーカイブしますか？ アーカイブは元に戻せません。</p>
+    <ul id="archive-list"></ul>
+    <div class="actions">
+      <button value="">やめる</button>
+      <button value="one">これだけをアーカイブする</button>
+      <button value="all" class="primary">一緒にアーカイブする</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- 要望とタスクのページで共用する詳細の表示。 -->
 <template id="detail-template">
   <h2 class="detail-title"></h2>
@@ -162,6 +176,7 @@
     <button class="detail-edit" type="button">編集</button>
     <button class="detail-start primary" type="button"></button>
     <button class="detail-approve primary" type="button">承認する</button>
+    <button class="detail-archive" type="button">アーカイブ</button>
     <a class="detail-close button" href="#/">一覧へ戻る</a>
   </div>
 </template>
