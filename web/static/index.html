@@ -17,14 +17,17 @@
 
 <header class="app-header">
   <h1><a href="#/" class="app-title"><i class="ti ti-bolt" aria-hidden="true"></i>go-claude-front</a></h1>
-  <button id="usage-button" type="button" class="usage-button unavailable" popovertarget="usage-popup" aria-label="使用量(取得中)" title="使用量(取得中)">
-    <svg class="usage-meter" viewBox="0 0 36 36" aria-hidden="true">
-      <circle class="usage-meter-track" cx="18" cy="18" r="15"/>
-      <!-- 弧は円周を100として描く。始点は3時の位置なので、回して12時に合わせる。 -->
-      <circle id="usage-meter-arc" class="usage-meter-arc" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 18 18)"/>
-      <text class="usage-meter-mark" x="18" y="24" text-anchor="middle">!</text>
-    </svg>
-  </button>
+  <div class="header-actions">
+    <button id="tree-toggle" type="button" class="icon-button" aria-label="ツリー表示" aria-pressed="false" title="ツリー表示: 無効" hidden><i class="ti ti-list-tree" aria-hidden="true"></i></button>
+    <button id="usage-button" type="button" class="usage-button unavailable" popovertarget="usage-popup" aria-label="使用量(取得中)" title="使用量(取得中)">
+      <svg class="usage-meter" viewBox="0 0 36 36" aria-hidden="true">
+        <circle class="usage-meter-track" cx="18" cy="18" r="15"/>
+        <!-- 弧は円周を100として描く。始点は3時の位置なので、回して12時に合わせる。 -->
+        <circle id="usage-meter-arc" class="usage-meter-arc" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 18 18)"/>
+        <text class="usage-meter-mark" x="18" y="24" text-anchor="middle">!</text>
+      </svg>
+    </button>
+  </div>
 </header>
 
 <!-- 使用量の上限の詳細。ヘッダーの円メーターから開く。 -->
@@ -55,30 +58,46 @@
 
 <!-- ページはURLの # の後ろで切り替える。サーバーへは遷移しない。 -->
 <main id="page-list" class="page" hidden>
-  <section class="panel">
+  <section class="panel list-panel">
     <header class="panel-header">
       <h2><i class="ti ti-flag" aria-hidden="true"></i>要望</h2>
       <button id="request-filter" type="button" class="icon-button" popovertarget="request-filter-menu" aria-label="要望の絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
     </header>
-    <div id="request-filter-menu" class="menu" role="group" aria-label="要望の絞り込み" popover></div>
     <p id="request-error" class="error" hidden></p>
-    <a href="#/requests/new" class="doc-add"><i class="ti ti-plus" aria-hidden="true"></i>要望を追加</a>
+    <a id="request-add" href="#/requests/new" class="doc-add"><i class="ti ti-plus" aria-hidden="true"></i>要望を追加</a>
     <p id="request-empty" class="empty" hidden></p>
     <ul id="request-list" class="doc-list"></ul>
   </section>
 
-  <section class="panel">
+  <section class="panel list-panel">
     <header class="panel-header">
       <h2><i class="ti ti-clipboard-check" aria-hidden="true"></i>タスク</h2>
-      <div class="panel-actions">
+      <div id="task-actions" class="panel-actions">
         <button id="task-play" type="button" class="icon-button" aria-label="タスクの自動開始" aria-pressed="false" hidden><i class="ti ti-player-play" aria-hidden="true"></i></button>
         <button id="task-filter" type="button" class="icon-button" popovertarget="task-filter-menu" aria-label="タスクの絞り込み"><i class="ti ti-filter" aria-hidden="true"></i></button>
       </div>
     </header>
-    <div id="task-filter-menu" class="menu" role="group" aria-label="タスクの絞り込み" popover></div>
     <p id="task-error" class="error" hidden></p>
     <p id="task-empty" class="empty" hidden></p>
     <ul id="task-list" class="doc-list"></ul>
+  </section>
+
+  <!-- パネルを隠すと中のメニューも出せなくなるので、パネルの外に置く。 -->
+  <div id="request-filter-menu" class="menu" role="group" aria-label="要望の絞り込み" popover></div>
+  <div id="task-filter-menu" class="menu" role="group" aria-label="タスクの絞り込み" popover></div>
+
+  <!-- ツリー表示。絞り込み・再生・追加のボタンとエラーは、切り替えるときに上の2つのパネルから移してくる。 -->
+  <section id="tree-panel" class="panel" hidden>
+    <header class="panel-header">
+      <h2><i class="ti ti-list-tree" aria-hidden="true"></i>ツリー</h2>
+      <div class="tree-actions">
+        <div id="tree-request-actions" class="panel-actions"><i class="ti ti-flag" aria-hidden="true"></i></div>
+        <div id="tree-task-actions" class="panel-actions"><i class="ti ti-clipboard-check" aria-hidden="true"></i></div>
+      </div>
+    </header>
+    <div id="tree-top"></div>
+    <p id="tree-empty" class="empty" hidden></p>
+    <ul id="tree" class="tree"></ul>
   </section>
 </main>
 

@@ -178,6 +178,140 @@ function renderList(kind) {
     ? `絞り込みの条件に合う${kind.noun}はありません。`
     : `${kind.noun}はまだありません。`;
   kind.empty.hidden = items.length > 0;
+  renderTree();
+}
+
+// ---- ツリー表示 ----
+
+const treeToggle = document.getElementById("tree-toggle");
+const treePanel = document.getElementById("tree-panel");
+const treeList = document.getElementById("tree");
+const treeEmpty = document.getElementById("tree-empty");
+let treeMode = false;
+// 折りたたんだ枝。リポジトリの枝はその名前(未定は空)を、要望の枝はリポジトリの名前と ID の組を覚える。
+const collapsed = new Set();
+
+// 一覧とツリーを切り替える。絞り込み・再生・追加のボタンとエラーは1つずつしか無いので、出す方へ移す。
+function setTreeMode(on) {
+  treeMode = on;
+  treeToggle.setAttribute("aria-pressed", String(on));
+  treeToggle.title = on ? "ツリー表示: 有効" : "ツリー表示: 無効";
+  const { request, task } = KINDS;
+  const taskActions = [playButton, task.filterButton];
+  if (on) {
+    document.getElementById("tree-request-actions").append(request.filterButton);
+    document.getElementById("tree-task-actions").append(...taskActions);
+    document.getElementById("tree-top").append(request.error, task.error, document.getElementById("request-add"));
+  } else {
+    request.list.parentElement.querySelector(".panel-header").append(request.filterButton);
+    document.getElementById("task-actions").append(...taskActions);
+    request.empty.before(request.error, document.getElementById("request-add"));
+    task.empty.before(task.error);
+  }
+  for (const panel of document.querySelectorAll(".list-panel")) panel.hidden = on;
+  treePanel.hidden = !on;
+}
+
+treeToggle.addEventListener("click", () => setTreeMode(!treeMode));
+
+// リポジトリ、要望、タスクの順の階層を描く。
+// 要望の行は要望の絞り込み、タスクの行はタスクの絞り込みに従う。隠した要望のタスクは、置く場所が無いので出さない。
+// 要望の絞り込みで選択を外したリポジトリの枝は出さない。
+function renderTree() {
+  const { request, task } = KINDS;
+  const branches = new Map(); // リポジトリの名前(未定は空)から、その下の要望を引く
+  for (const item of request.items) {
+    if (!isShown(request, item)) continue;
+    const repos = item.repos?.length ? item.repos.filter((r) => !request.hiddenRepos.has(r)) : [""];
+    for (const repo of repos) {
+      if (!branches.has(repo)) branches.set(repo, []);
+      branches.get(repo).push(item);
+    }
+  }
+  // 未定の枝は最後に置く。
+  const repos = [...branches.keys()].sort((a, b) => (a === "") - (b === "") || a.localeCompare(b));
+  const tasks = task.items.filter((t) => isShown(task, t));
+  treeList.replaceChildren(...repos.map((repo) => {
+    const requests = branches.get(repo).map((item) => {
+      const li = document.createElement("li");
+      const row = document.createElement("div");
+      row.className = "tree-row";
+      const link = makeTreeLink(request, item);
+      li.append(row);
+      const children = tasks.filter((t) => t.request === item.id && (t.repos || []).includes(repo));
+      if (children.length === 0) {
+        const space = document.createElement("span");
+        space.className = "tree-space";
+        row.append(space, link);
+        return li;
+      }
+      const list = document.createElement("ul");
+      list.append(...children.map((child) => {
+        const childItem = document.createElement("li");
+        childItem.append(makeTreeLink(task, child));
+        return childItem;
+      }));
+      const toggle = makeFoldButton(JSON.stringify([repo, item.id]), list);
+      toggle.setAttribute("aria-label", item.title + " のタスク");
+      row.append(toggle, link);
+      li.append(list);
+      return li;
+    });
+    const li = document.createElement("li");
+    const list = document.createElement("ul");
+    list.append(...requests);
+    const toggle = makeFoldButton(repo, list);
+    const name = document.createElement("span");
+    name.className = "doc-title";
+    name.textContent = repo || "未定";
+    toggle.append(name);
+    li.append(toggle, list);
+    return li;
+  }));
+  treeEmpty.textContent = request.items.length > 0
+    ? `絞り込みの条件に合う${request.noun}はありません。`
+    : `${request.noun}はまだありません。`;
+  treeEmpty.hidden = repos.length > 0 || request.applied === 0;
+}
+
+// 枝の list を開閉するボタンを作る。読み直しで描き直しても、開閉は collapsed から引き継ぐ。
+function makeFoldButton(key, list) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "tree-fold";
+  const icon = document.createElement("i");
+  icon.setAttribute("aria-hidden", "true");
+  button.append(icon);
+  const apply = () => {
+    const open = !collapsed.has(key);
+    list.hidden = !open;
+    icon.className = "ti " + (open ? "ti-chevron-down" : "ti-chevron-right");
+    button.setAttribute("aria-expanded", String(open));
+  };
+  button.addEventListener("click", () => {
+    if (!collapsed.delete(key)) collapsed.add(key);
+    apply();
+  });
+  apply();
+  return button;
+}
+
+// 要望かタスクの行。名前の右端に状態を出し、押すと詳細ページへ移る。
+function makeTreeLink(kind, item) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "tree-link";
+  const icon = document.createElement("i");
+  icon.className = "ti " + kind.icon;
+  icon.setAttribute("aria-hidden", "true");
+  const title = document.createElement("span");
+  title.className = "doc-title";
+  title.textContent = item.title;
+  const status = document.createElement("span");
+  applyStatus(status, item.status);
+  button.append(icon, title, status);
+  button.addEventListener("click", () => go(pageHash(kind, item.id)));
+  return button;
 }
 
 // ---- 一覧の絞り込み ----
@@ -1503,6 +1637,7 @@ async function route() {
     const m = location.hash.match(pattern);
     if (!m) continue;
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
+    treeToggle.hidden = page !== "page-list";
     formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
     viewer.close(); // ブラウザの「戻る」などでページを移ったら、ポップアップも閉じる。
     archiveDialog.close();

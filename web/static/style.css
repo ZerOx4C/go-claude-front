@@ -45,7 +45,8 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .panel + .panel { margin-top: 1rem; }
 .panel { border: 1px solid #999; border-radius: 8px; overflow: hidden; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.75rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
-.panel-actions { display: flex; gap: 0.4rem; }
+.panel-actions { display: flex; align-items: center; gap: 0.4rem; }
+.header-actions { display: flex; align-items: center; gap: 0.5rem; }
 
 /* ボタンから開くメニュー。popovertarget のボタンを基準に、その下へ右端をそろえて出す。下より上が広ければ上に出す。高さは出す側の空きまでにして、あふれる分はスクロールする。 */
 .menu { position-area: bottom span-left; position-try-fallbacks: flip-block; position-try-order: most-height; inset: auto; margin: 0.25rem 0; padding: 0.3rem; min-width: 9rem; max-width: min(20rem, 90vw); max-height: calc(100% - 0.5rem); box-sizing: border-box; overflow-y: auto; border: 1px solid #999; border-radius: 8px; background: #fff; color: inherit; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
@@ -95,6 +96,26 @@ h2.usage-name { flex: 1; display: block; font-size: 1em; }
 .doc-add { display: flex; gap: 0.3em; padding: 0.6rem 0.75rem; border-bottom: 1px solid #ddd; color: #666; text-decoration: none; }
 .doc-add:hover { background: #f6f8fc; color: inherit; }
 .doc-title { overflow-wrap: anywhere; }
+/* ツリー表示。ボタンや追加の項目は、一覧のパネルから移してくる。 */
+.tree-actions { display: flex; gap: 1rem; }
+.tree-actions i { color: #666; }
+.tree-actions button i { color: inherit; }
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree > li + li { border-top: 1px solid #ddd; }
+.tree ul { padding-left: 1.4rem; }
+/* タスクの行は、要望の名前より右に下げる。 */
+.tree .tree-row + ul { padding-left: 3.4rem; }
+.tree button { border: none; border-radius: 0; background: none; text-align: left; padding: 0.5rem 0.75rem; }
+.tree button:hover { background: #f6f8fc; }
+.tree button.tree-fold { justify-content: flex-start; }
+.tree > li > .tree-fold { width: 100%; font-weight: bold; }
+.tree-row { display: flex; align-items: stretch; }
+/* 開閉のボタンが無い行も、名前の位置をそろえる。 */
+.tree-row > .tree-fold, .tree-space { flex: none; box-sizing: border-box; width: 2.5rem; }
+.tree-row > .tree-fold .ti { margin: 0; }
+.tree button.tree-link { flex: 1; min-width: 0; width: 100%; gap: 0.3rem; padding-left: 0.3rem; }
+.tree-link .doc-title { flex: 1; min-width: 0; }
+.tree-link .ti { color: #666; }
 .status { flex: none; font-size: 0.85em; padding: 0.1rem 0.6rem; border-radius: 999px; background: #eee; color: #333; }
 .status-open { background: #e3edfc; color: #1f4f99; }
 .status-tasking { background: #fdf1d8; color: #7a5300; }
