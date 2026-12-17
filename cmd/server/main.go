@@ -22,6 +22,7 @@ import (
 	"go-claude-front/internal/claude"
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
+	"go-claude-front/internal/limits"
 	"go-claude-front/internal/markdown"
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
@@ -191,6 +192,9 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 		return fmt.Errorf("resume pipeline: %w", err)
 	}
 
+	monitor := limits.New(limits.DefaultCredentials(), limits.DefaultURL, limits.DefaultInterval)
+	go monitor.Run(work)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, plainView))
@@ -251,6 +255,9 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 		runner.Schedule()
 		w.WriteHeader(http.StatusNoContent)
 	})
+
+	// Claude の使用量の上限(5時間と週次)の使用割合。
+	mux.HandleFunc("GET /api/usage", usageHandler(monitor))
 
 	files := http.FileServerFS(staticFS)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -391,6 +398,13 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 			return
 		}
 		writeJSON(w, http.StatusOK, v(d))
+	}
+}
+
+// usageHandler は、使用量の上限について保持している結果を返す。取得できていない上限には、使用割合の代わりに理由が入る。
+func usageHandler(m *limits.Monitor) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, m.Status())
 	}
 }
 
