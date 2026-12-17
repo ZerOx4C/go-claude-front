@@ -113,21 +113,21 @@ h2.usage-name { flex: 1; display: block; font-size: 1em; }
 /* 貼り付け先になっていることが分かるように、マウスで押したときもフォーカスを示す。 */
 .attachments:focus { outline: 2px solid #2a6fdb; outline-offset: 1px; }
 .attachment-list { display: contents; list-style: none; }
-.attachment { display: flex; flex-direction: column; gap: 0.25rem; width: 5rem; }
-/* 追加のボタンは、添付のアイコンと同じ大きさの、中が空の枠にする。 */
+.attachment { position: relative; display: flex; flex-direction: column; gap: 0.25rem; width: 5rem; }
+/* 追加のボタンは、添付のアイコンと同じ大きさの破線の枠にする。 */
 .attachment-add, .attachment-preview { width: 5rem; height: 5rem; box-sizing: border-box; border-radius: 6px; }
-.attachment-add { flex: none; padding: 0; border: 2px dashed #999; background: none; }
-.attachment-preview { position: relative; display: flex; justify-content: center; align-items: center; overflow: hidden; border: 1px solid #ddd; background: #fafafa; }
+.attachment-add { flex: none; padding: 0; border: 1px dashed #999; background: none; }
+.attachment-add .ti { margin: 0; font-size: 2rem; color: #666; }
+.attachment-preview { display: flex; justify-content: center; align-items: center; overflow: hidden; border: 1px solid #ddd; background: #fafafa; }
 .attachment-preview img { width: 100%; height: 100%; object-fit: cover; }
 .attachment-preview > .ti { margin: 0; font-size: 2.5rem; color: #666; }
-/* 詳細のページで、押して中身を見られる添付は、枠をボタンにする。 */
+/* 押して中身を見られる添付は、枠をボタンにする。 */
 button.attachment-preview { padding: 0; }
 button.attachment-preview:hover { border-color: #2a6fdb; }
-/* 削除のボタンはアイコンに重ねる。キーボードで移れるように、隠すときは透明にするだけにする。 */
-button.attachment-remove { position: absolute; inset: 0; padding: 0; border: none; background: rgb(0 0 0 / 0.75); color: #fff; font-size: 1.8rem; opacity: 0; }
+/* 削除のボタンは、アイコンの右上の角に重ねて常に見せる。 */
+button.attachment-remove { position: absolute; top: 0.2rem; right: 0.2rem; width: 1.4rem; height: 1.4rem; padding: 0; border-radius: 50%; background: #fff; }
+button.attachment-remove:hover { border-color: #b00020; background: #fbecee; color: #b00020; }
 button.attachment-remove .ti { margin: 0; }
-.attachment:hover .attachment-remove, .attachment-remove:focus-visible { opacity: 1; }
-.attachment-remove:focus-visible { outline: 2px solid #2a6fdb; outline-offset: -4px; }
 .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 0.85em; }
 
 /* 添付の中身を見るポップアップ。画面からはみ出さない大きさにし、長いテキストは中でスクロールする。 */

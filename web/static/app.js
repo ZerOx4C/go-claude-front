@@ -443,17 +443,7 @@ class DetailView {
     const d = this.detail;
     const list = d.attachments || [];
     this.el.attachments.hidden = list.length === 0;
-    this.el.attachmentList.replaceChildren(...list.map((a) => {
-      const url = attachmentURL(d.id, a.id);
-      const openable = a.kind === "image" || a.kind === "text";
-      const { li, preview } = makeAttachmentCard(a.name, a.kind === "image" ? url : null, openable ? "button" : "div");
-      if (openable) {
-        preview.type = "button";
-        preview.setAttribute("aria-label", a.name + " を表示");
-        preview.addEventListener("click", () => openViewer(a, url));
-      }
-      return li;
-    }));
+    this.el.attachmentList.replaceChildren(...list.map((a) => makeAttachmentCard(a, attachmentURL(d.id, a.id))));
   }
 
   // 本文の下に質問を出す。質問中なら、未回答の質問に答える入力欄を出す。
@@ -672,7 +662,7 @@ const viewerContent = document.getElementById("viewer-content");
 // 開くたびに増やす。前に開いた添付の読み込みの結果を、開き直したポップアップに入れないようにする。
 let viewerGeneration = 0;
 
-// 添付 attachment の中身を url から読んで、ポップアップで見せる。種類はサーバーの判定に従う。
+// 添付 attachment の中身を url から読んで、ポップアップで見せる。種類は attachment.kind に従う。
 async function openViewer(attachment, url) {
   const generation = ++viewerGeneration;
   const fail = (reason) => {
@@ -839,62 +829,111 @@ function attachmentURL(id, attachment) {
   return docURL(KINDS.request, id) + "/attachments/" + encodeURIComponent(attachment);
 }
 
-// 添付1件の、アイコンとファイル名の表示を作る。src があればサムネイル、なければファイルのアイコンにする。
-// アイコンの枠は tag の要素にする。
-function makeAttachmentCard(name, src, tag = "div") {
-  const li = document.createElement("li");
-  li.className = "attachment";
-  li.title = name;
-  const preview = document.createElement(tag);
+// 添付1件のアイコンの枠を作る。画像はサムネイル、ほかはファイルのアイコンにする。
+// 画像とテキストは、枠を押すと url の中身をポップアップで見られるボタンにする。url はほかの種類なら使わない。
+function makePreview(attachment, url) {
+  const openable = attachment.kind === "image" || attachment.kind === "text";
+  const preview = document.createElement(openable ? "button" : "div");
   preview.className = "attachment-preview";
-  if (src) {
+  if (openable) {
+    preview.type = "button";
+    preview.setAttribute("aria-label", attachment.name + " を表示");
+    preview.addEventListener("click", () => openViewer(attachment, url));
+  }
+  if (attachment.kind === "image") {
     const img = document.createElement("img");
     img.alt = "";
     // ブラウザが描けない画像は、ファイルのアイコンにする。
     img.addEventListener("error", () => img.replaceWith(makeIcon("ti-file")));
-    img.src = src;
+    img.src = url;
     preview.append(img);
   } else {
     preview.append(makeIcon("ti-file"));
   }
-  const label = document.createElement("span");
-  label.className = "attachment-name";
-  label.textContent = name;
-  li.append(preview, label);
-  return { li, preview };
+  return preview;
 }
 
-// フォームに並べる添付1件の表示を作り、entry に持たせる。アイコンには削除のボタンを重ねる。
-function makeAttachment(entry, name, src) {
-  const { li, preview } = makeAttachmentCard(name, src);
+// 添付1件の、アイコンとファイル名の表示を作る。
+function makeAttachmentCard(attachment, url) {
+  const li = document.createElement("li");
+  li.className = "attachment";
+  li.title = attachment.name;
+  const label = document.createElement("span");
+  label.className = "attachment-name";
+  label.textContent = attachment.name;
+  li.append(makePreview(attachment, url), label);
+  return li;
+}
+
+// フォームに並べる添付1件の表示を作り、entry に持たせる。アイコンの右上に削除のボタンを置く。
+function makeAttachment(entry, attachment, url) {
+  const li = makeAttachmentCard(attachment, url);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "attachment-remove";
-  remove.setAttribute("aria-label", name + " を削除");
-  remove.append(makeIcon("ti-trash"));
+  remove.title = "削除";
+  remove.setAttribute("aria-label", attachment.name + " を削除");
+  remove.append(makeIcon("ti-x"));
   remove.addEventListener("click", () => removeAttachment(entry));
-  preview.append(remove);
+  // ボタンは入れ子にできないので、枠の次に置いて CSS で重ねる。
+  li.firstChild.after(remove);
   entry.element = li;
   return entry;
 }
 
+// まだ送っていないファイルの種類と Content-Type を、保存した後と同じになるように、サーバー
+// (internal/docs/attachment.go の describe が使う http.DetectContentType)に合わせて先頭の中身から決める。
+async function detectType(file) {
+  const head = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  const text = String.fromCharCode(...head); // 1バイトを1文字にして、先頭の並びを比べる。
+  const image = [
+    [/^\x89PNG\r\n\x1a\n/, "image/png"],
+    [/^\xff\xd8\xff/, "image/jpeg"],
+    [/^GIF8[79]a/, "image/gif"],
+    [/^RIFF[^]{4}WEBPVP/, "image/webp"],
+    [/^BM/, "image/bmp"],
+    [/^\x00\x00[\x01\x02]\x00/, "image/x-icon"],
+  ].find(([pattern]) => pattern.test(text));
+  if (image) return { kind: "image", contentType: image[1] };
+  // PDF と PostScript は、文字だけで始まっていてもテキストにしない。
+  if (/^%(PDF-|!PS-Adobe-)/.test(text)) return { kind: "other" };
+  const bom = [[/^\xfe\xff/, "utf-16be"], [/^\xff\xfe/, "utf-16le"]].find(([pattern]) => pattern.test(text));
+  if (bom) return { kind: "text", contentType: "text/plain;charset=" + bom[1] };
+  // テキストに現れない制御文字があれば、バイナリとみなす。
+  if (/[\x00-\x08\x0b\x0e-\x1a\x1c-\x1f]/.test(text)) return { kind: "other" };
+  return { kind: "text", contentType: "text/plain;charset=utf-8" };
+}
+
 function addFiles(files) {
   for (const file of files) {
-    // SVG はサーバーが画像とみなさないので、保存後と同じ見た目になるようにアイコンにする。
-    const isImage = file.type.startsWith("image/") && file.type !== "image/svg+xml";
-    const url = isImage ? URL.createObjectURL(file) : null;
-    const entry = makeAttachment({ file, url }, file.name, url);
+    // 中身を読み終える前に送っても漏れないように、先にファイルのアイコンで並べる。
+    const entry = makeAttachment({ file }, { name: file.name, kind: "other" });
     attachments.push(entry);
     attachmentList.append(entry.element);
+    showFilePreview(entry);
   }
+}
+
+// 未送信のファイル entry が画像かテキストなら、枠を中身を見られるものに替える。
+async function showFilePreview(entry) {
+  const { file } = entry;
+  let type;
+  try {
+    type = await detectType(file);
+  } catch {
+    return; // 読めないファイルは、ファイルのアイコンのままにする。
+  }
+  // 読んでいる間に削除されていたら、URL を作らない。
+  if (type.kind === "other" || !attachments.includes(entry)) return;
+  // 判定した Content-Type で読めるように、型を付け直す。
+  entry.url = URL.createObjectURL(file.slice(0, file.size, type.contentType));
+  const preview = makePreview({ name: file.name, kind: type.kind }, entry.url);
+  entry.element.querySelector(".attachment-preview").replaceWith(preview);
 }
 
 // 要望 request の保存済みの添付を、先に選んだファイルより前に並べる。
 function showSavedAttachments(request) {
-  const saved = (request.attachments || []).map((a) => {
-    const src = a.kind === "image" ? attachmentURL(request.id, a.id) : null;
-    return makeAttachment({ id: a.id }, a.name, src);
-  });
+  const saved = (request.attachments || []).map((a) => makeAttachment({ id: a.id }, a, attachmentURL(request.id, a.id)));
   attachments.unshift(...saved);
   attachmentList.prepend(...saved.map((entry) => entry.element));
 }
@@ -907,7 +946,7 @@ function removeAttachment(entry) {
   entry.element.remove();
   // キーボードで続けて操作できるように、隣の削除ボタンにフォーカスを移す。
   const next = attachments[index] ?? attachments[index - 1];
-  (next?.element.querySelector("button") ?? attachButton).focus();
+  (next?.element.querySelector(".attachment-remove") ?? attachButton).focus();
 }
 
 function clearAttachments() {
