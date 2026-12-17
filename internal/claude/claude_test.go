@@ -102,16 +102,26 @@ func TestRun(t *testing.T) {
 		t.Errorf("args = %q", out.Args)
 	}
 
+	// 利用者の設定を読ませるのは、ツールを使わせるときだけ。
+	if !slices.Contains(out.Args, "--setting-sources=") {
+		t.Errorf("args = %q", out.Args)
+	}
+
 	// 変更を許すのは Write を指定したときだけ。
 	if slices.Contains(out.Args, "--permission-mode") || strings.Contains(strings.Join(out.Args, " "), "--add-dir") {
 		t.Errorf("args = %q", out.Args)
 	}
 	r := req()
-	r.Write, r.AddDirs = true, []string{"shots", "files"}
+	r.Write, r.Tools, r.AddDirs = true, []string{"Bash"}, []string{"shots", "files"}
 	if _, err := c.Run(context.Background(), r, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(out.Args, "--restricted") || !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") || !slices.Contains(out.Args, "--add-dir=shots") || !slices.Contains(out.Args, "--add-dir=files") {
+	if !slices.Contains(out.Args, "auto") || !slices.Contains(out.Args, "--disallowedTools=Bash(git push *)") || !slices.Contains(out.Args, "--add-dir=shots") || !slices.Contains(out.Args, "--add-dir=files") {
+		t.Errorf("write args = %q", out.Args)
+	}
+
+	// --restricted や --settings を付けると、利用者の設定が効かなくなる。
+	if !slices.Contains(out.Args, "--setting-sources=user,project,local") || slices.Contains(out.Args, "--restricted") || slices.Contains(out.Args, "--settings") {
 		t.Errorf("write args = %q", out.Args)
 	}
 

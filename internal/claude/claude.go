@@ -1,7 +1,8 @@
 // Package claude は claude コマンド(Claude Code)を非対話で1回ずつ起動し、決まった形の JSON で答えを受け取る。
 //
 // 何も指定せずに起動すると、既定のシステムプロンプト、組み込みツール、スキル、MCP サーバー、CLAUDE.md、自動メモリが
-// すべて読み込まれ、短い依頼でも数万トークンを使う。ここではそれらを外し、要るツールだけを渡す。
+// すべて読み込まれ、短い依頼でも数万トークンを使う。ここでは CLAUDE.md のほかを外し、要るツールだけを渡す。
+// 利用者の方針に従わせるため、ツールを使わせる呼び出しでは、利用者とリポジトリの CLAUDE.md と settings.json を読ませる。
 package claude
 
 import (
@@ -36,13 +37,13 @@ type Request struct {
 	// Schema は答えの JSON Schema。
 	Schema string
 	// Tools は使わせる組み込みツール(例: Read, Grep, Glob)。空なら何も使わせない。
+	// 1つでもあれば、利用者とリポジトリの CLAUDE.md と settings.json を読ませる。
 	// 許可の要る操作は、尋ねる相手がいないのですべて断られる。
 	Tools []string
 	// Write が true なら、Dir の中のファイルの変更とコマンドの実行を許す。
-	// 危ない操作かどうかは Claude Code の auto モードが1つずつ判断し、git push は必ず断る。
-	// Dir と AddDirs の外は、ファイルのツールでは読み書きできないが、コマンドでは触れる。
+	// 危ない操作かどうかは、settings.json の許可の設定と Claude Code の auto モードが判断し、git push は必ず断る。
 	Write bool
-	// Dir は作業フォルダ。ファイルのツールはこの中と AddDirs だけを読める。空ならこのプロセスの作業フォルダ。
+	// Dir は作業フォルダ。空ならこのプロセスの作業フォルダ。
 	Dir string
 	// AddDirs は、Dir のほかにファイルのツールで扱えるようにするフォルダ。空なら足さない。
 	AddDirs []string
@@ -231,21 +232,26 @@ func IsSessionNotFound(err error) bool {
 
 // args は claude に渡す引数を返す。
 func args(req Request) []string {
+	// 名前を付けるだけのような、ツールの要らない呼び出しには読ませない。
+	sources := ""
+	if len(req.Tools) > 0 {
+		sources = "user,project,local"
+	}
 	a := []string{
 		"-p", "--output-format", "json",
 		"--model", req.Model,
 		"--system-prompt", req.System,
 		"--json-schema", req.Schema,
 		"--tools", strings.Join(req.Tools, ","),
-		// ここから下は、使わないものを読み込ませないための指定。
-		"--setting-sources=", "--strict-mcp-config", "--disable-slash-commands",
+		"--setting-sources=" + sources,
+		// 使わないものを読み込ませない。
+		"--strict-mcp-config", "--disable-slash-commands",
 		// 許可を尋ねる操作は、待たずに断る。
 		"--permission-prompts", "none",
 	}
 	if req.Write {
-		a = append(a, "--restricted", "--permission-mode", "auto", "--disallowedTools=Bash(git push *)",
-			// コミットメッセージに Co-Authored-By を付けさせない。
-			"--settings", `{"attribution":{"commit":"","pr":""}}`)
+		// --restricted は settings.json を無視させるので付けない。
+		a = append(a, "--permission-mode", "auto", "--disallowedTools=Bash(git push *)")
 	}
 	for _, dir := range req.AddDirs {
 		a = append(a, "--add-dir="+dir)
