@@ -91,13 +91,30 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .attachment-add { flex: none; padding: 0; border: 2px dashed #999; background: none; }
 .attachment-preview { position: relative; display: flex; justify-content: center; align-items: center; overflow: hidden; border: 1px solid #ddd; background: #fafafa; }
 .attachment-preview img { width: 100%; height: 100%; object-fit: cover; }
-.attachment-preview > .ti { font-size: 2.5rem; color: #666; }
+.attachment-preview > .ti { margin: 0; font-size: 2.5rem; color: #666; }
+/* 詳細のページで、押して中身を見られる添付は、枠をボタンにする。 */
+button.attachment-preview { padding: 0; }
+button.attachment-preview:hover { border-color: #2a6fdb; }
 /* 削除のボタンはアイコンに重ねる。キーボードで移れるように、隠すときは透明にするだけにする。 */
 button.attachment-remove { position: absolute; inset: 0; padding: 0; border: none; background: rgb(0 0 0 / 0.75); color: #fff; font-size: 1.8rem; opacity: 0; }
 button.attachment-remove .ti { margin: 0; }
 .attachment:hover .attachment-remove, .attachment-remove:focus-visible { opacity: 1; }
 .attachment-remove:focus-visible { outline: 2px solid #2a6fdb; outline-offset: -4px; }
 .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; font-size: 0.85em; }
+
+/* 添付の中身を見るポップアップ。画面からはみ出さない大きさにし、長いテキストは中でスクロールする。 */
+.viewer { box-sizing: border-box; min-width: min(16rem, calc(100vw - 2rem)); max-width: calc(100vw - 2rem); max-height: calc(100vh - 2rem); padding: 0; border: 1px solid #999; border-radius: 8px; overflow: hidden; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer::backdrop { background: rgb(0 0 0 / 0.5); }
+.viewer-text { width: 48rem; }
+.viewer-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.5rem 0.75rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
+/* 長いファイル名は省略する。幅をファイル名に合わせて広げないように、基準の幅を 0 にする。 */
+.viewer-title { flex: 1; width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+h2.viewer-title { display: block; }
+.viewer-content { min-height: 0; overflow: auto; padding: 0.75rem; text-align: center; }
+/* 画面より大きい画像は、見出しと余白を除いた大きさに収まるように縮める。 */
+.viewer-content img { display: block; margin: 0 auto; max-width: calc(100vw - 4rem); max-height: calc(100vh - 8rem); }
+.viewer-content pre { margin: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font-family: monospace, monospace; }
 
 .detail-meta { margin: 0; color: #555; font-size: 0.9em; display: flex; align-items: center; gap: 0.5rem; }
 /* 要望の本文は書かれたまま見せる。タスクの本文は Markdown を整形し、.markdown を付けて見せる。 */

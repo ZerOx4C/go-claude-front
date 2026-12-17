@@ -71,6 +71,15 @@
   <div id="task-detail" class="page-inner"></div>
 </main>
 
+<!-- 添付の中身を見るポップアップ。 -->
+<dialog id="viewer" class="viewer" aria-labelledby="viewer-title">
+  <header class="viewer-header">
+    <h2 id="viewer-title" class="viewer-title"></h2>
+    <button id="viewer-close" type="button" class="icon-button" aria-label="閉じる" title="閉じる"><i class="ti ti-x" aria-hidden="true"></i></button>
+  </header>
+  <div id="viewer-content" class="viewer-content"></div>
+</dialog>
+
 <!-- 要望とタスクのページで共用する詳細の表示。 -->
 <template id="detail-template">
   <h2 class="detail-title"></h2>
@@ -78,6 +87,9 @@
   <p class="detail-failure error" hidden></p>
   <div class="detail-links" hidden></div>
   <div class="detail-body"></div>
+  <div class="detail-attachments attachments" role="group" aria-label="添付ファイル" hidden>
+    <ul class="attachment-list"></ul>
+  </div>
   <form class="questions" hidden>
     <h3>質問</h3>
     <div class="question-list"></div>

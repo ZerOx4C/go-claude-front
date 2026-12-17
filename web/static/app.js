@@ -315,6 +315,7 @@ class DetailView {
       approve: $("detail-approve"), review: $("review"), revisionList: $("revision-list"), revisionInput: $("revision-input"),
       revisionText: $("revision-text"), revisionError: $("revision-error"), reviseButton: $("revise-button"),
       reports: $("reports"), reportList: $("report-list"),
+      attachments: $("detail-attachments"), attachmentList: $("attachment-list"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
@@ -345,6 +346,7 @@ class DetailView {
     el.status.hidden = true;
     for (const e of [el.created, el.body]) e.textContent = "";
     el.body.hidden = true;
+    el.attachments.hidden = true;
     el.questions.hidden = true;
     el.links.hidden = true;
     el.failure.hidden = true;
@@ -380,6 +382,7 @@ class DetailView {
     else el.body.textContent = d.body;
     el.error.hidden = true;
     this.renderLinks();
+    this.renderAttachments();
     this.renderQuestions();
     this.renderReview();
     this.renderReports();
@@ -432,6 +435,24 @@ class DetailView {
         return li;
       }));
       return [l, ul];
+    }));
+  }
+
+  // 本文の下に添付を並べる。画像とテキストは、押すとポップアップで中身を見られる。添付はタスクには無い。
+  renderAttachments() {
+    const d = this.detail;
+    const list = d.attachments || [];
+    this.el.attachments.hidden = list.length === 0;
+    this.el.attachmentList.replaceChildren(...list.map((a) => {
+      const url = attachmentURL(d.id, a.id);
+      const openable = a.kind === "image" || a.kind === "text";
+      const { li, preview } = makeAttachmentCard(a.name, a.kind === "image" ? url : null, openable ? "button" : "div");
+      if (openable) {
+        preview.type = "button";
+        preview.setAttribute("aria-label", a.name + " を表示");
+        preview.addEventListener("click", () => openViewer(a, url));
+      }
+      return li;
     }));
   }
 
@@ -642,6 +663,81 @@ function collectAnswers(questionList) {
 const requestView = new DetailView(KINDS.request, document.getElementById("page-request"));
 const taskView = new DetailView(KINDS.task, document.getElementById("page-task"));
 
+// ---- 添付のポップアップ ----
+
+// Esc キーで閉じるのと、後ろの画面を操作させないのは、モーダルの dialog に任せる。
+const viewer = document.getElementById("viewer");
+const viewerTitle = document.getElementById("viewer-title");
+const viewerContent = document.getElementById("viewer-content");
+// 開くたびに増やす。前に開いた添付の読み込みの結果を、開き直したポップアップに入れないようにする。
+let viewerGeneration = 0;
+
+// 添付 attachment の中身を url から読んで、ポップアップで見せる。種類はサーバーの判定に従う。
+async function openViewer(attachment, url) {
+  const generation = ++viewerGeneration;
+  const fail = (reason) => {
+    if (generation !== viewerGeneration) return;
+    const p = document.createElement("p");
+    p.className = "error";
+    p.textContent = "読み込めませんでした" + (reason ? ": " + reason : "");
+    viewerContent.replaceChildren(p);
+  };
+  viewerTitle.textContent = attachment.name;
+  viewer.classList.toggle("viewer-text", attachment.kind === "text");
+  viewerContent.replaceChildren();
+  viewer.showModal();
+  viewerContent.scrollTop = 0;
+  if (attachment.kind === "image") {
+    const img = document.createElement("img");
+    img.alt = attachment.name;
+    img.addEventListener("error", () => fail());
+    img.src = url;
+    viewerContent.append(img);
+    return;
+  }
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error((await res.text()).trim() || res.statusText);
+    const text = decodeText(await res.arrayBuffer(), res.headers.get("Content-Type"));
+    if (generation !== viewerGeneration) return;
+    // HTML などを解釈させないように、必ず文字として入れる。
+    const pre = document.createElement("pre");
+    pre.textContent = text;
+    viewerContent.replaceChildren(pre);
+  } catch (e) {
+    fail(e.message);
+  }
+}
+
+// テキストの添付を文字列にする。サーバーは BOM が無ければ UTF-8 とみなすので、UTF-8 として読めないものは Shift_JIS も試す。
+function decodeText(data, contentType) {
+  const charset = /charset=([\w-]+)/.exec(contentType)?.[1] ?? "utf-8";
+  for (const encoding of charset === "utf-8" ? ["utf-8", "shift_jis"] : [charset]) {
+    try {
+      return new TextDecoder(encoding, { fatal: true }).decode(data);
+    } catch {
+      // 次の文字コードを試す。
+    }
+  }
+  return new TextDecoder(charset).decode(data);
+}
+
+document.getElementById("viewer-close").addEventListener("click", () => viewer.close());
+// 外側(背景)のクリックは dialog 自身が受ける。中で文字を選び始めて外で離したときは閉じない。
+let pressedOutside = false;
+viewer.addEventListener("pointerdown", (e) => {
+  pressedOutside = e.target === viewer;
+});
+viewer.addEventListener("click", (e) => {
+  if (pressedOutside && e.target === viewer) viewer.close();
+});
+// 閉じたら中身を捨てる。close は遅れて届くので、すぐに開き直していたら何もしない。
+viewer.addEventListener("close", () => {
+  if (viewer.open) return;
+  viewerGeneration++;
+  viewerContent.replaceChildren();
+});
+
 // ---- 要望の追加・編集のページ ----
 
 // 追加と編集で共用するページ。editingId が null なら追加、ID が入っていればその要望の編集。
@@ -738,12 +834,18 @@ function makeIcon(name) {
   return icon;
 }
 
-// 添付1件の表示を作る。src があればサムネイル、なければファイルのアイコンにする。
-function makeAttachment(entry, name, src) {
+// 要望 id の添付 attachment の中身を返す URL。
+function attachmentURL(id, attachment) {
+  return docURL(KINDS.request, id) + "/attachments/" + encodeURIComponent(attachment);
+}
+
+// 添付1件の、アイコンとファイル名の表示を作る。src があればサムネイル、なければファイルのアイコンにする。
+// アイコンの枠は tag の要素にする。
+function makeAttachmentCard(name, src, tag = "div") {
   const li = document.createElement("li");
   li.className = "attachment";
   li.title = name;
-  const preview = document.createElement("div");
+  const preview = document.createElement(tag);
   preview.className = "attachment-preview";
   if (src) {
     const img = document.createElement("img");
@@ -755,6 +857,16 @@ function makeAttachment(entry, name, src) {
   } else {
     preview.append(makeIcon("ti-file"));
   }
+  const label = document.createElement("span");
+  label.className = "attachment-name";
+  label.textContent = name;
+  li.append(preview, label);
+  return { li, preview };
+}
+
+// フォームに並べる添付1件の表示を作り、entry に持たせる。アイコンには削除のボタンを重ねる。
+function makeAttachment(entry, name, src) {
+  const { li, preview } = makeAttachmentCard(name, src);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "attachment-remove";
@@ -762,10 +874,6 @@ function makeAttachment(entry, name, src) {
   remove.append(makeIcon("ti-trash"));
   remove.addEventListener("click", () => removeAttachment(entry));
   preview.append(remove);
-  const label = document.createElement("span");
-  label.className = "attachment-name";
-  label.textContent = name;
-  li.append(preview, label);
   entry.element = li;
   return entry;
 }
@@ -784,7 +892,7 @@ function addFiles(files) {
 // 要望 request の保存済みの添付を、先に選んだファイルより前に並べる。
 function showSavedAttachments(request) {
   const saved = (request.attachments || []).map((a) => {
-    const src = a.kind === "image" ? docURL(KINDS.request, request.id) + "/attachments/" + encodeURIComponent(a.id) : null;
+    const src = a.kind === "image" ? attachmentURL(request.id, a.id) : null;
     return makeAttachment({ id: a.id }, a.name, src);
   });
   attachments.unshift(...saved);
@@ -925,6 +1033,7 @@ async function route() {
     if (!m) continue;
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
     formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
+    viewer.close(); // ブラウザの「戻る」などでページを移ったら、ポップアップも閉じる。
     // フォームを離れたら添付を捨てて、サムネイルの object URL を解放する。
     if (page !== "page-request-form") {
       formGeneration++;
