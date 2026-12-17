@@ -1368,9 +1368,12 @@ form.addEventListener("submit", async (e) => {
 
 // ---- 使用量 ----
 
-// 使用量を読み直す間隔(ミリ秒)。サーバーが最初の結果を待っているあいだは短くする。
+// 使用量を読み直す間隔(ミリ秒)。サーバーがまだ取れていないあいだは短くする。
 const USAGE_INTERVAL = 30000;
 const USAGE_PENDING_INTERVAL = 2000;
+
+// 取得中として出す理由。期限切れは Claude Code がトークンを更新すれば取れ、更新できなければログインの案内が出るので、エラーにしない。
+const USAGE_PENDING = ["pending", "expired"];
 
 // 上限ごとの、期間の長さ(ミリ秒)とリセット時期の文言。時刻は閲覧している端末のもの。
 const USAGE_LIMITS = {
@@ -1382,7 +1385,7 @@ const USAGE_LIMITS = {
 const USAGE_ERRORS = {
   pending: "取得中です",
   no_credentials: "ログイン情報がありません",
-  expired: "ログインの期限が切れています",
+  expired: "取得中です",
   failed: "取得できません",
   unexpected_response: "応答を読み取れません",
 };
@@ -1417,7 +1420,7 @@ function renderUsage() {
   // 円メーターは、取得できた上限のうち使用割合が高いほうを示す。
   const percents = Object.keys(USAGE_LIMITS).map((key) => usedPercent(usage[key])).filter((p) => p !== null);
   const highest = percents.length > 0 ? Math.max(...percents) : null;
-  const pending = highest === null && Object.keys(USAGE_LIMITS).every((key) => usage[key].error === "pending");
+  const pending = highest === null && Object.keys(USAGE_LIMITS).every((key) => USAGE_PENDING.includes(usage[key].error));
   setLevel(usageButton, highest);
   usageButton.classList.toggle("unavailable", highest === null);
   usageButton.classList.toggle("failed", highest === null && !pending);
@@ -1457,7 +1460,7 @@ async function loadUsage() {
     usage = { fiveHour: { error: "failed" }, sevenDay: { error: "failed" } };
   }
   renderUsage();
-  const pending = usage.fiveHour.error === "pending";
+  const pending = USAGE_PENDING.includes(usage.fiveHour.error);
   setTimeout(loadUsage, pending ? USAGE_PENDING_INTERVAL : USAGE_INTERVAL);
 }
 

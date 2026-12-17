@@ -183,3 +183,66 @@ func TestRunRecovers(t *testing.T) {
 	writeFile(t, path, credentials(token, time.Now().Add(time.Hour)))
 	waitFor("")
 }
+
+// トークンが使えなかったあとは、interval を待たずに、ファイルのトークンが替わったところで問い合わせ直す。
+// 同じトークンのままなら、使用量 API には問い合わせ直さない。
+func TestRunRechecksCredentials(t *testing.T) {
+	tests := []struct {
+		name  string
+		first string // 最初のログイン情報。空ならファイルを置かない
+		hits  int32  // 替わるまでに使用量 API に問い合わせる回数
+	}{
+		{"期限切れ", credentials("old", time.Now().Add(-time.Hour)), 0},
+		{"トークンが拒まれる", credentials("old", time.Now().Add(time.Hour)), 1},
+		{"ログイン情報が無い", "", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			captureLog(t)
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				hits.Add(1)
+				if r.Header.Get("Authorization") != "Bearer "+token {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				fmt.Fprint(w, okBody)
+			}))
+			defer srv.Close()
+			path := filepath.Join(t.TempDir(), "credentials.json")
+			if tt.first != "" {
+				writeFile(t, path, tt.first)
+			}
+
+			m := New(path, srv.URL, time.Hour)
+			m.recheck = time.Millisecond
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { m.Run(ctx); close(done) }()
+			defer func() { cancel(); <-done }()
+
+			waitFor := func(r Reason) {
+				t.Helper()
+				for end := time.Now().Add(5 * time.Second); m.Status().FiveHour.Error != r; time.Sleep(time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatalf("status = %s, want error %q", toJSON(t, m.Status()), r)
+					}
+				}
+			}
+			want := Expired
+			if tt.first == "" {
+				want = NoCredentials
+			}
+			waitFor(want)
+			time.Sleep(50 * time.Millisecond)
+			if got := hits.Load(); got != tt.hits {
+				t.Errorf("hits before update = %d, want %d", got, tt.hits)
+			}
+			writeFile(t, path, credentials(token, time.Now().Add(time.Hour)))
+			waitFor("")
+			if got := hits.Load(); got != tt.hits+1 {
+				t.Errorf("hits after update = %d, want %d", got, tt.hits+1)
+			}
+		})
+	}
+}

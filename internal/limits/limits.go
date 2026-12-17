@@ -23,6 +23,8 @@ const (
 	DefaultURL = "https://api.anthropic.com/api/oauth/usage"
 	// DefaultInterval は使用量 API に問い合わせる間隔。
 	DefaultInterval = 5 * time.Minute
+	// DefaultRecheck は、トークンが使えないあいだにログイン情報のファイルを読み直す間隔。使用量 API には問い合わせない。
+	DefaultRecheck = 5 * time.Second
 
 	timeout     = 15 * time.Second
 	maxResponse = 1 << 20
@@ -66,6 +68,7 @@ type Status struct {
 type Monitor struct {
 	credentials, url string
 	interval         time.Duration
+	recheck          time.Duration
 	client           *http.Client
 
 	mu     sync.Mutex
@@ -78,6 +81,7 @@ func New(credentials, url string, interval time.Duration) *Monitor {
 		credentials: credentials,
 		url:         url,
 		interval:    interval,
+		recheck:     DefaultRecheck,
 		client: &http.Client{
 			Timeout: timeout,
 			// トークンを別の宛先に送らないよう、転送には従わない。
@@ -104,24 +108,48 @@ func (m *Monitor) Status() Status {
 }
 
 // Run は ctx が終わるまで、始めた直後と interval ごとに使用量 API に問い合わせる。
+// ログイン情報が無いか、トークンが使えなかったときは、ファイルのトークンが替わりしだい、interval を待たずに問い合わせ直す。
 func (m *Monitor) Run(ctx context.Context) {
-	t := time.NewTicker(m.interval)
-	defer t.Stop()
 	for {
-		m.refresh(ctx)
+		tried, ok := m.refresh(ctx)
+		if !m.wait(ctx, tried, ok) {
+			return
+		}
+	}
+}
+
+// wait は、次に問い合わせるときまで待つ。ctx が終われば false を返す。
+// ok が false なら、recheck ごとにファイルを読み、tried と違う期限内のトークンが入っていれば、interval を待たずに戻る。
+func (m *Monitor) wait(ctx context.Context, tried string, ok bool) bool {
+	next := time.NewTimer(m.interval)
+	defer next.Stop()
+	var recheck <-chan time.Time
+	if !ok {
+		t := time.NewTicker(m.recheck)
+		defer t.Stop()
+		recheck = t.C
+	}
+	for {
 		select {
 		case <-ctx.Done():
-			return
-		case <-t.C:
+			return false
+		case <-next.C:
+			return true
+		case <-recheck:
+			if token, expired, err := readToken(m.credentials); err == nil && !expired && token != tried {
+				return true
+			}
 		}
 	}
 }
 
 // refresh は1回問い合わせて結果を保持する。失敗が続く間に同じログを繰り返さないよう、理由が変わったときだけログに残す。
-func (m *Monitor) refresh(ctx context.Context) {
-	five, seven, err := m.fetch(ctx)
+// 使ったトークンと、ログイン情報が無いかトークンが使えなかったときに false を返す。
+func (m *Monitor) refresh(ctx context.Context) (tried string, ok bool) {
+	five, seven, tried, err := m.fetch(ctx)
+	ok = five.Error != NoCredentials && five.Error != Expired
 	if ctx.Err() != nil {
-		return
+		return tried, ok
 	}
 	now := time.Now()
 	next := Status{CheckedAt: &now, FiveHour: five, SevenDay: seven}
@@ -134,12 +162,13 @@ func (m *Monitor) refresh(ctx context.Context) {
 	if err != nil && (prev.FiveHour.Error != five.Error || prev.SevenDay.Error != seven.Error) {
 		log.Printf("usage limits: %v", err)
 	}
+	return tried, ok
 }
 
-// fetch は上限を取得する。err はログのためのもので、トークン、ログイン情報や応答の中身を含めない。
-func (m *Monitor) fetch(ctx context.Context) (five, seven Limit, err error) {
-	fail := func(r Reason, err error) (Limit, Limit, error) {
-		return Limit{Error: r}, Limit{Error: r}, err
+// fetch は上限を取得し、使ったトークンも返す。err はログのためのもので、トークン、ログイン情報や応答の中身を含めない。
+func (m *Monitor) fetch(ctx context.Context) (five, seven Limit, token string, err error) {
+	fail := func(r Reason, err error) (Limit, Limit, string, error) {
+		return Limit{Error: r}, Limit{Error: r}, token, err
 	}
 	// Claude Code がトークンを更新したら使えるよう、毎回読み直す。
 	token, expired, err := readToken(m.credentials)
@@ -183,7 +212,7 @@ func (m *Monitor) fetch(ctx context.Context) (five, seven Limit, err error) {
 	if five.Error != "" || seven.Error != "" {
 		err = fmt.Errorf("unexpected response (five_hour ok: %v, seven_day ok: %v)", five.Error == "", seven.Error == "")
 	}
-	return five, seven, err
+	return five, seven, token, err
 }
 
 // parseLimit は応答の上限1つを読む。片方だけ形が変わっても、もう片方は使えるようにする。
