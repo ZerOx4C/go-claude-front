@@ -17,7 +17,7 @@
 ## コード全般
 
 - コメント(docコメント・TODO含む)は日本語で書く。識別子は英語
-- OSで違う処理は、`_windows.go` と `_other.go` に分けたパッケージ(`internal/window`・`internal/hidden`)に置き、Windows以外でもビルドできるようにする
+- OSで違う処理は、`_windows.go` と `_other.go` に分けたパッケージ(`internal/window`・`internal/hidden`・`internal/lock`)に置き、Windows以外でもビルドできるようにする
 - 外部のコマンドを起動するときは `hidden.Console` を通す。通さないと、ウィンドウで動かしたときにコマンドごとに黒い画面が開く
 - 文書や添付のファイルの置き換えと削除は、`internal/docs` の `renameRetry`・`removeRetry` を通す。Windowsでは、ほかのプロセスが開いているファイルを置き換えも削除もできず、少し待ってやり直す必要がある
 
@@ -50,7 +50,7 @@ CLAUDE_FRONT_ADDR=127.0.0.1:20085 /path/to/go-claude-front/bin/go-claude-front-d
 `http://127.0.0.1:20085/` を開いて確かめ、終わったら止める。
 
 - **確認用の `config.yaml` を必ず置く**: 作業フォルダに無いと、実行ファイルのあるフォルダかその上の `config.yaml` を探すので、普段の設定とデータで動いてしまう
-- **同じデータフォルダで2つ動かさない**: 途中だった同じ要望やタスクを、両方が進めてしまう。ウィンドウ同士なら後から開いた方が終わるが、`-browser` では待ち受けアドレスが同じときしか防げない
+- 同じデータフォルダでは2つ動かせない。データフォルダが違えば、普段のアプリを開いたまま確かめられる
 - `claude.enabled: false` の仮の実装では、要望を追加すると5秒後に質問が出て、答えると5秒後に承認待ちになる。タスクの作業も同じく、一度質問してから完了する
 - 画面ファイルは実行ファイルに埋め込まれるので、HTML/JSを変えたらビルドし直す
 - 使用量の表示は、`claude.enabled` によらず、Claude Codeのログイン情報で使用量APIに問い合わせる
@@ -60,13 +60,13 @@ CLAUDE_FRONT_ADDR=127.0.0.1:20085 /path/to/go-claude-front/bin/go-claude-front-d
 
 | コマンド | 内容 |
 |---|---|
-| `make run` | ウィンドウで開く(`127.0.0.1:8085`) |
+| `make run` | ウィンドウで開く |
 | `make run-browser` | ウィンドウを開かず、ブラウザから使う(`http://127.0.0.1:8085/`) |
 | `make claude-check` | Claudeを1回だけ小さく呼び、つながるかと使用量を確かめる |
 
 - `make run` と `make run-browser` は `DEV_MODE=1` で画面ファイルをディスクから配信するので、HTML/JSの変更は再読み込みで反映される
 - どちらもリポジトリ直下の `config.yaml` を使う。`claude.enabled` が `true` なら本物のClaudeが動き、途中だった処理も続きから始まる
-- アプリのウィンドウをすでに開いていると、`make run` はそれを手前に出すだけで終わる
+- 同じデータフォルダのアプリをすでに動かしていると、`make run` はそのウィンドウを手前に出すだけで終わり、`make run-browser` はエラーで終わる
 - `make run` と `make run-browser` は、ログを端末にも出す。`make build` の実行ファイルはコンソールを持たないので、ログはデータフォルダの `go-claude-front.log` で見る
 
 ### 自動テストの無い所

@@ -14,7 +14,7 @@ const Supported = false
 func Run(context.Context, Options) error { return errors.ErrUnsupported }
 
 // Raise は何もせずに false を返す。
-func Raise(string) bool { return false }
+func Raise(string, int) bool { return false }
 
 // Alert は何もしない。
 func Alert(_, _ string) {}

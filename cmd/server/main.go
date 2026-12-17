@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"go-claude-front/internal/config"
 	"go-claude-front/internal/docs"
 	"go-claude-front/internal/limits"
+	"go-claude-front/internal/lock"
 	"go-claude-front/internal/markdown"
 	"go-claude-front/internal/naming"
 	"go-claude-front/internal/pipeline"
@@ -33,6 +35,13 @@ import (
 )
 
 const appName = "go-claude-front"
+
+// 待ち受けアドレスの既定。ブラウザで開くときは URL が変わらないように固定し、
+// ウィンドウで開くときは、ほかのアプリとぶつからないように空いているポートを OS に選ばせる。
+const (
+	browserAddr = "127.0.0.1:8080"
+	windowAddr  = "127.0.0.1:0"
+)
 
 func main() {
 	browser := flag.Bool("browser", !window.Supported, "ウィンドウを開かず、ブラウザから使う")
@@ -47,23 +56,52 @@ func main() {
 		if cfgErr != nil {
 			log.Fatal(cfgErr)
 		}
+		l, _, err := lock.Acquire(cfg.Data.Lock)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer l.Release()
+		cfg.Addr = cmp.Or(cfg.Addr, browserAddr)
 		if err := run(cfg, serve); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	// 二重に動かすと同じタスクを2つのプロセスが進めてしまうので、開いているものを手前に出して終わる。
-	if window.Raise(appName) {
-		return
-	}
 	if cfgErr != nil {
 		fail(cfgErr)
 	}
+	// 二重に動かすと同じタスクを2つのプロセスが進めてしまうので、開いているものを手前に出して終わる。
+	l, err := lockOrRaise(cfg.Data.Lock)
+	if err != nil {
+		fail(err)
+	}
+	if l == nil {
+		return
+	}
+	defer l.Release()
+	cfg.Addr = cmp.Or(cfg.Addr, windowAddr)
 	if err := logToFile(cfg.Data.Log); err != nil {
 		log.Printf("log file: %v", err)
 	}
 	if err := run(cfg, openWindow(cfg.Data.WebView)); err != nil {
 		fail(err)
+	}
+}
+
+// lockOrRaise は path をロックする。ほかのプロセスが持っていれば、そのウィンドウを手前に出して nil を返す。
+// 相手が起動の途中か終了の途中でウィンドウが無いことがあるので、しばらくやり直す。
+func lockOrRaise(path string) (*lock.Lock, error) {
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		l, holder, err := lock.Acquire(path)
+		if !errors.Is(err, lock.ErrHeld) {
+			return l, err
+		}
+		if window.Raise(appName, holder) {
+			return nil, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
 	}
 }
 
@@ -175,7 +213,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 		discard = func(task docs.Detail) { w.Discard(context.Background(), task) }
 	}
 
-	// 途中で止まった処理を続ける前に待ち受けを始め、すでに動いているものと同じタスクを進めないようにする。
+	// 待ち受けられないなら、途中で止まった処理を続ける前に終わる。
 	ln, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)

@@ -10,8 +10,8 @@ GOEXE := $(shell go env GOEXE)
 
 # 開発起動。
 # DEV_MODE=1 で画面ファイルをディスクから配信し、HTML/JSの変更をビルドし直さずに反映する。
-run: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウで開く
-	DEV_MODE=1 CLAUDE_FRONT_ADDR=127.0.0.1:8085 ./bin/go-claude-front-dev$(GOEXE)
+run: build-dev ## 開発起動(DEV_MODE=1)。ウィンドウで開く
+	DEV_MODE=1 ./bin/go-claude-front-dev$(GOEXE)
 
 run-browser: build-dev ## 開発起動(DEV_MODE=1、:8085)。ウィンドウを開かず、ブラウザから使う
 	DEV_MODE=1 CLAUDE_FRONT_ADDR=127.0.0.1:8085 ./bin/go-claude-front-dev$(GOEXE) -browser

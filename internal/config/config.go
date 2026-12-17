@@ -19,7 +19,7 @@ const DefaultPath = "config.yaml"
 
 // Config はアプリ全体の設定。
 type Config struct {
-	// Addr は待ち受けアドレス(環境変数 CLAUDE_FRONT_ADDR、既定 "127.0.0.1:8080")。
+	// Addr は待ち受けアドレス(環境変数 CLAUDE_FRONT_ADDR)。指定が無ければ空で、既定は動かし方によって main が決める。
 	Addr string
 	// DevMode が true のとき、画面ファイルを embed ではなくディスクから配信する(DEV_MODE=1)。
 	DevMode bool
@@ -43,6 +43,8 @@ type Data struct {
 	WebView string
 	// Log はウィンドウで動かすときのログ。
 	Log string
+	// Lock は、同じデータフォルダを2つのプロセスが使わないようにロックするファイル。
+	Lock string
 	// UsageLog は Claude の使用量を追記するファイル。
 	UsageLog string
 }
@@ -57,6 +59,7 @@ func dataIn(dir string) Data {
 		Screenshots: filepath.Join(dir, "screenshots"),
 		WebView:     filepath.Join(dir, "webview"),
 		Log:         filepath.Join(dir, "go-claude-front.log"),
+		Lock:        filepath.Join(dir, "go-claude-front.lock"),
 		UsageLog:    filepath.Join(dir, "claude-usage.jsonl"),
 	}
 }
@@ -120,7 +123,7 @@ type file struct {
 // Load は path の設定ファイルと環境変数から設定を読む。設定ファイルが無ければすべて既定値にする。
 func Load(path string) (Config, error) {
 	cfg := Config{
-		Addr:         getEnv("CLAUDE_FRONT_ADDR", "127.0.0.1:8080"),
+		Addr:         os.Getenv("CLAUDE_FRONT_ADDR"),
 		DevMode:      os.Getenv("DEV_MODE") == "1",
 		Data:         dataIn("data"),
 		WorkspaceDir: "..",
@@ -198,12 +201,4 @@ func resolve(base, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Join(base, p)
-}
-
-// getEnv は環境変数の値を返す。未設定または空文字のときは fallback を返す。
-func getEnv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

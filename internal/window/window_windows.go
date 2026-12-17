@@ -16,7 +16,7 @@ const Supported = true
 var (
 	user32               = windows.NewLazySystemDLL("user32.dll")
 	callWindowProc       = user32.NewProc("CallWindowProcW")
-	findWindow           = user32.NewProc("FindWindowW")
+	findWindow           = user32.NewProc("FindWindowExW")
 	getDpiForSystem      = user32.NewProc("GetDpiForSystem")
 	isIconic             = user32.NewProc("IsIconic")
 	setDpiAwareness      = user32.NewProc("SetProcessDpiAwarenessContext")
@@ -106,11 +106,19 @@ func confirm(hwnd uintptr, title, text string) bool {
 	return answer == 6 // IDYES
 }
 
-// Raise は、すでに開いている title のウィンドウがあれば手前に出して true を返す。
-func Raise(title string) bool {
-	hwnd, _, _ := findWindow.Call(uintptr(unsafe.Pointer(utf16(className))), uintptr(unsafe.Pointer(utf16(title))))
-	if hwnd == 0 {
-		return false
+// Raise は、プロセス pid が開いている title のウィンドウがあれば手前に出して true を返す。
+func Raise(title string, pid int) bool {
+	var hwnd uintptr
+	for {
+		hwnd, _, _ = findWindow.Call(0, hwnd, uintptr(unsafe.Pointer(utf16(className))), uintptr(unsafe.Pointer(utf16(title))))
+		if hwnd == 0 {
+			return false
+		}
+		var owner uint32
+		windows.GetWindowThreadProcessId(windows.HWND(hwnd), &owner)
+		if int(owner) == pid {
+			break
+		}
 	}
 	if minimized, _, _ := isIconic.Call(hwnd); minimized != 0 {
 		showWindow.Call(hwnd, swRestore)
