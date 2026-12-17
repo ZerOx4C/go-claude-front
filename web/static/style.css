@@ -31,6 +31,9 @@ button:hover, .button:hover { background: #e8e8e8; }
 .icon-button .ti { margin-right: 0; }
 button.primary { background: #2a6fdb; border-color: #2a6fdb; color: #fff; }
 button.primary:hover { background: #1f5bb8; }
+/* 承認のボタンと押し間違えないように、色を変える。.warn は使用量のボタンが使う。 */
+button.caution { background: #b35900; border-color: #b35900; color: #fff; }
+button.caution:hover { background: #924900; }
 button.danger { color: #b00020; border-color: #d9a0aa; }
 button.danger:hover { background: #fbecee; }
 /* 自動開始や絞り込みが有効になっているときのボタン。 */
