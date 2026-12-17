@@ -34,6 +34,8 @@ func TestMain(m *testing.M) {
 	case "crash":
 		fmt.Fprint(os.Stderr, "No conversation found")
 		os.Exit(1)
+	case "auth":
+		fakeAuth(os.Getenv("FAKE_DIR"))
 	case "slow":
 		time.Sleep(30 * time.Second)
 	case "short":

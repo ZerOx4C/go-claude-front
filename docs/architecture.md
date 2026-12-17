@@ -20,7 +20,7 @@ internal/config/         # 設定(config.yamlと環境変数)と、データフ�
 internal/docs/           # 要望とタスクの文書の保存(store.go で読み書き、doc.go で文書の分解と組み立て、question.go・revision.go・report.go で本文の後ろの欄、attachment.go で添付)
 internal/slug/           # ファイル名に使うslugの形をそろえる
 internal/pipeline/       # 進行の管理(pipeline.go で状態を進めて処理を始める、plan.go でタスク案の検査と反映)。Claudeを使わない仮の実装もここに置く
-internal/claude/         # claudeコマンドの起動・同時実行数の制限・使用量の記録
+internal/claude/         # claudeコマンドの起動・同時実行数の制限・使用量の記録(claude.go)と、ログイン状態の確認・ログイン(login.go)
 internal/naming/         # 要望の名前とslugを作る
 internal/tasking/        # 要望をタスクに分け、修正指示に沿って直す(pipeline.Planner の実装)
 internal/working/        # タスクの実装・検証・取り込み(pipeline.Worker の実装。prompt.go にシステムプロンプト)
@@ -42,6 +42,7 @@ web/static/              # 画面(index.html・app.js・style.css と、vendor/t
 | 命名(`naming.Namer`) | `naming.Claude` | `naming.FirstLine`(本文の1行目を名前にする) |
 | タスク化(`pipeline.Planner`) | `tasking.Planner` | `pipeline.DummyPlanner` |
 | 作業(`pipeline.Worker`) | `working.Worker` | `pipeline.DummyWorker` |
+| ログイン(`loginer`) | `claude.Login` | `noLogin`(常にログイン済みとして扱う) |
 
 ## 2. データの保存形式
 
@@ -165,7 +166,7 @@ stateDiagram-v2
 
 - 作業フォルダに `config.yaml` が無ければ、実行ファイルのあるフォルダ、その上の順に探し、見つかったフォルダへ移る
 - 起動したら、どの要望にも結び付いていない添付を消し、`tasking` の要望と `working` のタスクを続きから進める。回答がそろったまま止まった `asking` と、承認の途中で止まった要望も続ける
-- ウィンドウを閉じるとき、処理中のものがあれば確認を出す。終了するときは動いている `claude` を止め、最長30秒待つ。止めたものは `tasking`・`working` のまま残り、次の起動で続く
+- ウィンドウを閉じるとき、処理中のものがあれば確認を出す。終了するときは動いている `claude`(ログインのコマンドも含む)を止め、最長30秒待つ。止めたものは `tasking`・`working` のまま残り、次の起動で続く
 
 ## 4. エンドポイント
 
@@ -185,6 +186,9 @@ stateDiagram-v2
 | `POST /api/requests/{id}/revise` | 承認待ちの要望に修正指示を出す。`{"instruction": "..."}` |
 | `GET /api/runner`、`PUT /api/runner` | 再生モードかどうか。`{"playing": true}` |
 | `GET /api/usage` | 使用量の上限の使用割合。保持している結果を返すだけで、使用量APIには問い合わせない |
+| `GET /api/login` | Claude Codeのログインの状態。`claude auth status` で確かめる |
+| `POST /api/login` | `claude auth login` を起動し、ブラウザでのログインを始める。ログイン済みか、すでに待っていれば起動しない |
+| `DELETE /api/login` | 待っているログインをやめる |
 
 `start`・`answers`・`approve`・`revise` は、処理の終わりを待たず、状態を進めたあとの詳細を200で返す。
 
@@ -193,6 +197,16 @@ stateDiagram-v2
 詳細のJSONは、一覧の項目 `{"id","title","status","created","request","depends","repos","difficulty","error"}`(`request` からは値があるときだけ)に、`body`・`questions`・`revisions`・`reports` と、要望では `attachments`、タスクでは `bodyHtml`(本文を整形したHTML)を足したもの。`session` と `checkpoint` は返さない。添付は `{"id","name","size","kind"}` で、`kind` は `image`・`text`・`other`。
 
 使用量のJSONは `{"checkedAt","fiveHour","sevenDay"}`。それぞれの上限は `{"usedPercent","resetsAt","error"}` で、取れなければ `error` に `pending`・`no_credentials`・`expired`・`failed`・`unexpected_response` のどれかが入る。
+
+ログインのエンドポイントは、どれも今の状態を `{"state": "..."}` で返す。終わりは待たない。
+
+| `state` | 意味 |
+|---|---|
+| `ok` | ログイン済みか、ログインが要らない |
+| `required` | ログインが要る |
+| `waiting` | ブラウザでの認証を待っている |
+| `failed` | ログインが要り、直前のログインに失敗したか、時間切れになった |
+| `unknown` | 確認に失敗し、ログインが要るか分からない |
 
 エラーは、理由を書いたテキストで返す。画面はそれをそのまま出す。
 
@@ -222,6 +236,8 @@ stateDiagram-v2
 - **添付の表示**: 画像とテキストは、押すとポップアップで中身を見られる
 
 タスク化中の要望か作業中のタスクがあるあいだは、一覧を1秒ごとに読み直し、開いている詳細の状態が変わっていれば詳細も読み直す。使用量は30秒ごとに読み直す。
+
+ログインが要るあいだは、どのURLでも、中央の案内とボタンだけを出す。起動時の確認が終わるまでも、普段の画面は出さない。確認は普段は30秒ごと、案内を出しているあいだは5秒ごと、認証を待つあいだは1秒ごとに行い、ログインが済めば自動で普段の画面に切り替える。
 
 ## 6. 設計判断(逆行防止用)
 
@@ -277,6 +293,13 @@ stateDiagram-v2
 - **タスク化・実装の質問や修正では、前の会話を続ける**: 調べたコードを読み直させないため。会話が見つからなければ、すべてを渡して始め直す。
 - **名前を付けられなくても、要望は保存する**: 書いた要望を、Claudeの不調で失わせないため。
 
+### ログイン
+
+- **ログイン済みかは `claude auth status` の `loggedIn` で決め、`internal/limits` の `expired` では決めない**: アクセストークンの期限が切れても、Claude Codeが自動で更新できるため。更新できないと分かると、Claude Codeがログイン情報を消し、`loggedIn` も `false` になる。
+- **確認の失敗(`unknown`)では画面を切り替えず、起動時なら普段の画面を出す**: 確認だけが動かないときに、ログイン済みの利用者を締め出さないため。
+- **ログインの成否は、終了コードではなく、終わったあとの確認で決める**: 案内を閉じてよいのは、実際に使えるときだけのため。
+- **コマンドの出力は、応答にもログにも入れない**: メールアドレスや認証のURLが入るため。
+
 ### タスクの作業
 
 - **タスクごとにgit worktreeを作り、利用者が開いているフォルダでは作業させない**: 利用者の作業や、同時に進むほかのタスクとぶつからないようにするため。
@@ -298,6 +321,7 @@ stateDiagram-v2
 ### 画面
 
 - **ページは `#` で切り替える**: サーバーへ遷移せずに、ブラウザの「戻る」を使えるようにするため。
+- **ログインの案内はページの1つにせず、普段の画面をCSSで隠して出す。出しているあいだはページを切り替えない**: 入力中の要望や添付を、ログインのあとに続きから書けるようにするため。
 - **タスクの本文はMarkdownを整形して出し、要望の本文は書かれたまま出す**: タスクの本文はClaudeに見出し付きのMarkdownで書かせているが、要望は利用者が自由に書くものなので、記号の解釈で見た目を変えないため。
 - **本文のHTMLはサーバーで作り、書かれたタグは文字として出す。画像は読み込まずにリンクにし、リンクは `http(s)` と `mailto` だけにする**: 本文はClaudeの出力や利用者の入力に由来するため。開いただけで外部に接続したり、アプリの画面から離れたりしないようにする。
 - **要望の編集は、タスク化を始めたら終わりにする**: あとから書き換えると、タスクと食い違うため。直したいことは修正指示で伝える。

@@ -54,6 +54,7 @@ CLAUDE_FRONT_ADDR=127.0.0.1:20085 /path/to/go-claude-front/bin/go-claude-front-d
 - `claude.enabled: false` の仮の実装では、要望を追加すると5秒後に質問が出て、答えると5秒後に承認待ちになる。タスクの作業も同じく、一度質問してから完了する
 - 画面ファイルは実行ファイルに埋め込まれるので、HTML/JSを変えたらビルドし直す
 - 使用量の表示は、`claude.enabled` によらず、Claude Codeのログイン情報で使用量APIに問い合わせる
+- ログインの案内は、`claude.enabled: true` にし、環境変数 `CLAUDE_CONFIG_DIR` に空のフォルダを指定して起動すると出る。普段のログインは解除しない。ログインの成功や失敗は、`claude.command` に、`auth status` と `auth login` に答える偽のコマンドを指定して確かめる
 
 ### 普段の設定で動かす
 

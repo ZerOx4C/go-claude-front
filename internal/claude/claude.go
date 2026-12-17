@@ -176,20 +176,11 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 	cmd.Dir = req.Dir
 	cmd.Env = c.env
 	hidden.Console(cmd)
-	if runtime.GOOS == "windows" {
-		// claude が動かしているコマンドも一緒に止める。
-		cmd.Cancel = func() error {
-			kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
-			hidden.Console(kill)
-			return kill.Run()
-		}
-	}
+	stopTree(cmd)
 	// 依頼文は長くなりうるので、コマンドラインの長さの上限に触れないよう標準入力で渡す。
 	cmd.Stdin = strings.NewReader(req.Prompt)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	// 止めたあとに子プロセスが出力を開いたままでも、待ち続けない。
-	cmd.WaitDelay = 5 * time.Second
 
 	runErr := cmd.Run()
 	if ctx.Err() != nil {
@@ -214,6 +205,19 @@ func (c *Client) exec(ctx context.Context, req Request) (response, error) {
 		return resp, fmt.Errorf("claude: %s", clip(reason))
 	}
 	return resp, nil
+}
+
+// stopTree は、cmd の context が終わったら、claude が動かしているコマンドも一緒に止めるようにする。cmd を始める前に呼ぶ。
+func stopTree(cmd *exec.Cmd) {
+	if runtime.GOOS == "windows" {
+		cmd.Cancel = func() error {
+			kill := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(cmd.Process.Pid))
+			hidden.Console(kill)
+			return kill.Run()
+		}
+	}
+	// 止めたあとに子プロセスが出力を開いたままでも、待ち続けない。
+	cmd.WaitDelay = 5 * time.Second
 }
 
 // timeoutError は時間切れのエラー。画面にそのまま出せるよう、context のエラーの文は入れない。

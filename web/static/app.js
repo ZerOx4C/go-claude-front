@@ -1164,7 +1164,13 @@ async function showDetail(view, id) {
   }
 }
 
+// 最後に表示したページの URL の # の後ろ。
+let routedHash = null;
+
 async function route() {
+  // 案内を出しているあいだは、書きかけのフォームを捨てないようにページを切り替えない。案内を閉じるときに合わせる。
+  if (document.body.classList.contains("gated")) return;
+  routedHash = location.hash;
   for (const [pattern, page, show] of ROUTES) {
     const m = location.hash.match(pattern);
     if (!m) continue;
@@ -1185,8 +1191,93 @@ async function route() {
   go("#/");
 }
 
+// ---- ログイン ----
+
+// ログインの状態を確かめる間隔(ミリ秒)。普段、案内を出しているあいだ、ブラウザでの認証を待つあいだ。
+const LOGIN_INTERVAL = 30000;
+const LOGIN_REQUIRED_INTERVAL = 5000;
+const LOGIN_WAITING_INTERVAL = 1000;
+
+// 案内を出す状態の文言。
+const LOGIN_MESSAGES = {
+  required: "Claude Code へのログインが必要です。",
+  waiting: "ブラウザでログインしてください。",
+  failed: "ログインできませんでした。もう一度お試しください。",
+};
+
+const loginMessage = document.getElementById("login-message");
+const loginButton = document.getElementById("login-button");
+let loginState = null; // 案内に出している状態。まだ出していなければ null
+let loginTimer = null;
+// 問い合わせるたびに増やす。先に始めた確認の結果で、あとの操作の結果を上書きしないようにする。
+let loginGeneration = 0;
+let started = false; // 普段の画面を1度でも出したか
+let beforeGate = null; // 案内に切り替える前のフォーカスとスクロールの位置
+
+// ログインの状態を読み(method が POST なら始め、DELETE ならやめ)、画面に反映して次の確認を予約する。
+async function checkLogin(method = "GET") {
+  clearTimeout(loginTimer);
+  const generation = ++loginGeneration;
+  let state = "unknown";
+  try {
+    state = (await api("/api/login", { method })).state;
+  } catch {
+    // 確認できなかったときと同じに扱う。
+  }
+  if (generation !== loginGeneration) return;
+  if (state in LOGIN_MESSAGES) {
+    showLogin(state);
+  } else if (state === "ok" || !started && loginState === null) {
+    // 起動時に確認できなかったら、ログイン済みかもしれないので、普段の画面を使わせる。
+    hideLogin();
+  } // ほかで確認できなかったときは、今の画面のままにする。
+  const gated = document.body.classList.contains("gated");
+  const interval = !gated ? LOGIN_INTERVAL : loginState === "waiting" ? LOGIN_WAITING_INTERVAL : LOGIN_REQUIRED_INTERVAL;
+  loginTimer = setTimeout(checkLogin, interval);
+}
+
+function showLogin(state) {
+  if (!document.body.classList.contains("gated")) {
+    // モーダルを開いたままだと、案内のボタンを押せない。
+    viewer.close();
+    for (const popup of document.querySelectorAll("[popover]")) popup.hidePopover();
+    beforeGate = { focused: document.activeElement, scrollY: window.scrollY };
+    document.body.classList.add("gated");
+  }
+  if (state === loginState) return;
+  loginState = state;
+  loginMessage.textContent = LOGIN_MESSAGES[state];
+  loginMessage.className = state === "failed" ? "error" : "";
+  loginButton.textContent = state === "waiting" ? "キャンセル" : "ログイン";
+  loginButton.classList.toggle("primary", state !== "waiting");
+  loginButton.hidden = false;
+}
+
+// 普段の画面を出す。案内に切り替える前のページのままなら、入力中の内容を残す。
+function hideLogin() {
+  if (!document.body.classList.contains("gated")) return;
+  document.body.classList.remove("gated");
+  loginState = null;
+  if (!started) {
+    started = true;
+    loadPlay();
+    loadUsage();
+  }
+  if (location.hash !== routedHash) {
+    route();
+    return;
+  }
+  beforeGate?.focused?.focus({ preventScroll: true });
+  window.scrollTo(0, beforeGate?.scrollY ?? 0);
+  loadAll();
+}
+
+loginButton.addEventListener("click", async () => {
+  loginButton.disabled = true;
+  await checkLogin(loginState === "waiting" ? "DELETE" : "POST");
+  loginButton.disabled = false;
+});
+
 window.addEventListener("hashchange", route);
 Object.values(KINDS).forEach(setupFilter);
-loadPlay();
-loadUsage();
-route();
+checkLogin();

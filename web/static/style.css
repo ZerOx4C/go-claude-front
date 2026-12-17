@@ -1,5 +1,12 @@
 /* display を指定した要素でも hidden 属性で隠れるようにする。 */
 [hidden] { display: none !important; }
+/* ログインの確認が済むまでと、ログインが要るあいだは、案内だけを画面の中央に出す。済んだら案内を隠す。 */
+body.gated > :not(.login), body:not(.gated) > .login { display: none !important; }
+.login { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 1rem; min-height: calc(100vh - 2rem); text-align: center; }
+.login p { margin: 0; padding: 0; }
+/* 確認はふつうすぐ終わるので、長引いたときだけ文字を出す。 */
+.login-checking { animation: login-checking 0s 1s both; }
+@keyframes login-checking { from { visibility: hidden; } }
 /* ボタンや見出しなどの UI の文字は選択させない。文書の内容と入力欄だけ選択できる。 */
 body { user-select: none; }
 input, textarea, .detail-body, .detail-failure, .revision-list, .report-list { user-select: text; }

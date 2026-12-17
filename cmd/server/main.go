@@ -149,6 +149,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	var namer naming.Namer = naming.FirstLine{}
 	var planner pipeline.Planner = pipeline.DummyPlanner{Delay: 5 * time.Second}
 	var worker pipeline.Worker = pipeline.DummyWorker{Delay: 5 * time.Second}
+	var login loginer = noLogin{}
 	discard := func(docs.Detail) {} // 消したタスクの作業フォルダを片付ける
 	reqStore := docs.NewStoreWithAttachments(cfg.Data.Requests, cfg.Data.Attachments)
 	taskStore := docs.NewStore(cfg.Data.Tasks)
@@ -158,6 +159,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 			return err
 		}
 		namer = naming.Claude{Runner: client, Model: cfg.Claude.Models.Naming, Dir: os.TempDir()}
+		login = claude.NewLogin(client)
 		planner = tasking.Planner{Runner: client, Model: cfg.Claude.Models.Tasking, Workspace: cfg.WorkspaceDir}
 
 		workClient, err := claude.New(cfg.WorkOptions())
@@ -259,6 +261,14 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	// Claude の使用量の上限(5時間と週次)の使用割合。
 	mux.HandleFunc("GET /api/usage", usageHandler(monitor))
 
+	// Claude Code のログイン。POST はブラウザでのログインを始め、DELETE はそれをやめる。どれも今の状態を返す。
+	mux.HandleFunc("GET /api/login", loginHandler(login.Status))
+	mux.HandleFunc("POST /api/login", loginHandler(login.Start))
+	mux.HandleFunc("DELETE /api/login", loginHandler(func() claude.LoginState {
+		login.Cancel()
+		return login.Status()
+	}))
+
 	files := http.FileServerFS(staticFS)
 	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
@@ -282,6 +292,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 
 	// 中断した要望とタスクは、次に起動したときに続きから進める。
 	cancelWork()
+	login.Close()
 	wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	runner.Wait(wait)
@@ -405,6 +416,29 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 func usageHandler(m *limits.Monitor) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, m.Status())
+	}
+}
+
+// loginer は Claude Code のログインを扱う。本物は claude.Login。
+type loginer interface {
+	Status() claude.LoginState
+	Start() claude.LoginState
+	Cancel()
+	Close()
+}
+
+// noLogin は、Claude を呼ばない仮の実装で使う、ログインの要らない loginer。
+type noLogin struct{}
+
+func (noLogin) Status() claude.LoginState { return claude.LoginOK }
+func (noLogin) Start() claude.LoginState  { return claude.LoginOK }
+func (noLogin) Cancel()                   {}
+func (noLogin) Close()                    {}
+
+// loginHandler は do を呼び、そのあとのログインの状態だけを返す。
+func loginHandler(do func() claude.LoginState) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]claude.LoginState{"state": do()})
 	}
 }
 
