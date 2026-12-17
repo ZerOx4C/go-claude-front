@@ -1008,6 +1008,104 @@ form.addEventListener("submit", async (e) => {
   }
 });
 
+// ---- 使用量 ----
+
+// 使用量を読み直す間隔(ミリ秒)。サーバーが最初の結果を待っているあいだは短くする。
+const USAGE_INTERVAL = 30000;
+const USAGE_PENDING_INTERVAL = 2000;
+
+// 上限ごとの、期間の長さ(ミリ秒)とリセット時期の文言。時刻は閲覧している端末のもの。
+const USAGE_LIMITS = {
+  fiveHour: { period: 5 * 60 * 60 * 1000, resetText: (d) => clockText(d) + "にリセットされます" },
+  sevenDay: { period: 7 * 24 * 60 * 60 * 1000, resetText: (d) => clockText(d) + " (" + "日月火水木金土"[d.getDay()] + ")にリセット" },
+};
+
+// 使用割合が無い理由の表示。
+const USAGE_ERRORS = {
+  pending: "取得中です",
+  no_credentials: "ログイン情報がありません",
+  expired: "ログインの期限が切れています",
+  failed: "取得できません",
+  unexpected_response: "応答を読み取れません",
+};
+
+const usageButton = document.getElementById("usage-button");
+const usagePopup = document.getElementById("usage-popup");
+
+// 最後に読んだ GET /api/usage の結果。
+let usage = { fiveHour: { error: "pending" }, sevenDay: { error: "pending" } };
+
+function clockText(date) {
+  return date.getHours() + ":" + String(date.getMinutes()).padStart(2, "0");
+}
+
+// 使用割合の色を決めるクラス。
+function usageLevel(percent) {
+  if (percent >= 90) return "danger";
+  return percent >= 75 ? "warn" : "normal";
+}
+
+// 画面に出す使用割合。表示の数字と色の境目が食い違わないように、切り捨てる。無ければ null。
+function usedPercent(limit) {
+  return typeof limit.usedPercent === "number" ? Math.floor(limit.usedPercent) : null;
+}
+
+function setLevel(el, percent) {
+  el.classList.remove("normal", "warn", "danger");
+  if (percent !== null) el.classList.add(usageLevel(percent));
+}
+
+function renderUsage() {
+  // 円メーターは、取得できた上限のうち使用割合が高いほうを示す。
+  const percents = Object.keys(USAGE_LIMITS).map((key) => usedPercent(usage[key])).filter((p) => p !== null);
+  const highest = percents.length > 0 ? Math.max(...percents) : null;
+  const pending = highest === null && Object.keys(USAGE_LIMITS).every((key) => usage[key].error === "pending");
+  setLevel(usageButton, highest);
+  usageButton.classList.toggle("unavailable", highest === null);
+  usageButton.classList.toggle("failed", highest === null && !pending);
+  const label = "使用量(" + (highest !== null ? highest + "%" : pending ? "取得中" : "取得できません") + ")";
+  usageButton.setAttribute("aria-label", label);
+  usageButton.title = label;
+  const clamp = (p) => Math.min(Math.max(p, 0), 100);
+  document.getElementById("usage-meter-arc").setAttribute("stroke-dasharray", clamp(highest ?? 0) + " 100");
+
+  for (const [key, { period, resetText }] of Object.entries(USAGE_LIMITS)) {
+    const limit = usage[key];
+    const row = usagePopup.querySelector('[data-limit="' + key + '"]');
+    const percent = usedPercent(limit);
+    // リセット日時は、秒の端数で1分前の時刻にならないように、分に丸める。
+    const resetsAt = percent !== null && limit.resetsAt ? new Date(Math.round(Date.parse(limit.resetsAt) / 60000) * 60000) : null;
+    setLevel(row, percent);
+    row.querySelector(".usage-reset").textContent =
+      percent === null ? USAGE_ERRORS[limit.error] ?? "取得できません" : resetsAt ? resetText(resetsAt) : "";
+    row.querySelector(".usage-percent").textContent = percent === null ? "--%" : percent + "%";
+    row.querySelector(".usage-fill").style.width = clamp(percent ?? 0) + "%";
+    // 期間の始まりから今までの経過時間の割合。リセット日時が無ければ出さない。
+    const ideal = row.querySelector(".usage-ideal");
+    ideal.hidden = !resetsAt;
+    if (resetsAt) {
+      const elapsed = clamp((Date.now() - (resetsAt.getTime() - period)) / period * 100);
+      ideal.style.left = elapsed + "%";
+      ideal.style.transform = "translateX(-" + elapsed + "%)";
+    }
+  }
+}
+
+// 使用量を読み直して表示し、次の読み直しを予約する。どのページでも更新するので、一覧の読み直しとは別に回す。
+async function loadUsage() {
+  try {
+    usage = await api("/api/usage");
+  } catch {
+    usage = { fiveHour: { error: "failed" }, sevenDay: { error: "failed" } };
+  }
+  renderUsage();
+  const pending = usage.fiveHour.error === "pending";
+  setTimeout(loadUsage, pending ? USAGE_PENDING_INTERVAL : USAGE_INTERVAL);
+}
+
+// 開くときに描き直して、現在時刻の位置を合わせる。
+usagePopup.addEventListener("beforetoggle", renderUsage);
+
 // ---- ページの切り替え ----
 
 // URL の # の後ろとページの対応。当てはまらなければ一覧に戻す。
@@ -1034,6 +1132,7 @@ async function route() {
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
     formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
     viewer.close(); // ブラウザの「戻る」などでページを移ったら、ポップアップも閉じる。
+    usagePopup.hidePopover();
     // フォームを離れたら添付を捨てて、サムネイルの object URL を解放する。
     if (page !== "page-request-form") {
       formGeneration++;
@@ -1050,4 +1149,5 @@ async function route() {
 window.addEventListener("hashchange", route);
 Object.values(KINDS).forEach(setupFilter);
 loadPlay();
+loadUsage();
 route();

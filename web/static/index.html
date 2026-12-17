@@ -9,7 +9,43 @@
 <script src="app.js" defer></script>
 </head>
 <body>
-<h1><a href="#/" class="app-title"><i class="ti ti-bolt" aria-hidden="true"></i>go-claude-front</a></h1>
+<header class="app-header">
+  <h1><a href="#/" class="app-title"><i class="ti ti-bolt" aria-hidden="true"></i>go-claude-front</a></h1>
+  <button id="usage-button" type="button" class="usage-button unavailable" popovertarget="usage-popup" aria-label="使用量(取得中)" title="使用量(取得中)">
+    <svg class="usage-meter" viewBox="0 0 36 36" aria-hidden="true">
+      <circle class="usage-meter-track" cx="18" cy="18" r="15"/>
+      <!-- 弧は円周を100として描く。始点は3時の位置なので、回して12時に合わせる。 -->
+      <circle id="usage-meter-arc" class="usage-meter-arc" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 18 18)"/>
+      <text class="usage-meter-mark" x="18" y="24" text-anchor="middle">!</text>
+    </svg>
+  </button>
+</header>
+
+<!-- 使用量の上限の詳細。ヘッダーの円メーターから開く。 -->
+<div id="usage-popup" class="usage-popup" role="group" aria-label="使用量の上限" popover>
+  <section class="usage-limit" data-limit="fiveHour">
+    <div class="usage-head">
+      <h2 class="usage-name">5 時間の上限</h2>
+      <span class="usage-reset"></span>
+      <span class="usage-percent"></span>
+    </div>
+    <div class="usage-gauge" aria-hidden="true">
+      <div class="usage-track"><div class="usage-fill"></div></div>
+      <div class="usage-ideal" hidden></div>
+    </div>
+  </section>
+  <section class="usage-limit" data-limit="sevenDay">
+    <div class="usage-head">
+      <h2 class="usage-name">週次・全モデル</h2>
+      <span class="usage-reset"></span>
+      <span class="usage-percent"></span>
+    </div>
+    <div class="usage-gauge" aria-hidden="true">
+      <div class="usage-track"><div class="usage-fill"></div></div>
+      <div class="usage-ideal" hidden></div>
+    </div>
+  </section>
+</div>
 
 <!-- ページはURLの # の後ろで切り替える。サーバーへは遷移しない。 -->
 <main id="page-list" class="page" hidden>

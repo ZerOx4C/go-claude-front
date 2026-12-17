@@ -9,6 +9,7 @@ h1 { font-size: 1.4em; }
 h2 { font-size: 1.1em; margin: 0; }
 .app-title { color: inherit; text-decoration: none; }
 .app-title .ti { color: #e0a100; }
+.app-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; }
 /* 見出しの文字の前に置くアイコン。文字とベースラインをそろえる。日本語の字は行の枠の中央より少し下に描かれるので、
    枠の中央にそろえる(align-items: center)と、アイコンが上にずれて見える。 */
 .app-title, h2, .doc-add { display: inline-flex; align-items: baseline; }
@@ -46,6 +47,33 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .menu-heading { padding: 0.2rem 0.5rem; font-size: 0.75em; color: #666; }
 /* 長いリポジトリ名は折り返す。 */
 .menu-repo { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+
+/* 使用量の円メーターと、そのポップアップ。色は使用割合で決める。 */
+.usage-button, .usage-limit { --usage-color: #2f7bd9; --usage-rest: #e3edfc; }
+.usage-button.warn, .usage-limit.warn { --usage-color: #f0b000; --usage-rest: #fdf1d0; }
+.usage-button.danger, .usage-limit.danger { --usage-color: #d32f2f; --usage-rest: #fbdcdc; }
+/* button.danger の枠と文字の色は使わない。 */
+button.usage-button { flex: none; padding: 0.25rem; border: none; border-radius: 50%; background: none; }
+button.usage-button:hover { background: #e8e8e8; }
+.usage-meter { display: block; width: 1.8rem; height: 1.8rem; fill: none; stroke-width: 5; }
+.usage-meter-track { stroke: var(--usage-rest); }
+.usage-meter-arc { stroke: var(--usage-color); }
+.usage-meter-mark { display: none; fill: #777; font-size: 18px; font-weight: bold; }
+/* 取得できていないときは、灰色の点線の輪にする。取得に失敗したときは「!」も出す。 */
+.usage-button.unavailable .usage-meter-track { stroke: #aaa; stroke-dasharray: 4 3; }
+.usage-button.unavailable .usage-meter-arc { display: none; }
+.usage-button.failed .usage-meter-mark { display: inline; }
+/* メニューと同じく、ボタンの下へ右端をそろえて出す。 */
+.usage-popup { position-area: bottom span-left; position-try-fallbacks: flip-block; inset: auto; margin: 0.25rem 0; width: min(24rem, calc(100vw - 2rem)); max-height: calc(100% - 0.5rem); box-sizing: border-box; padding: 0.75rem; overflow-y: auto; border: 1px solid #999; border-radius: 8px; background: #fff; color: inherit; box-shadow: 0 4px 12px rgb(0 0 0 / 0.15); }
+.usage-limit + .usage-limit { margin-top: 1rem; }
+.usage-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; }
+h2.usage-name { flex: 1; display: block; font-size: 1em; }
+.usage-reset { color: #666; }
+.usage-gauge { position: relative; margin-top: 0.5rem; }
+.usage-track { height: 0.35rem; border-radius: 999px; overflow: hidden; background: var(--usage-rest); }
+.usage-fill { width: 0; height: 100%; border-radius: 999px; background: var(--usage-color); }
+/* 現在時刻に相当する割合の位置。0%と100%でもゲージからはみ出さないように、位置に合わせて自分の幅をずらす。 */
+.usage-ideal { position: absolute; top: -0.2rem; bottom: -0.2rem; width: 2px; background: #333; }
 
 .doc-list { list-style: none; margin: 0; padding: 0; }
 .doc-list li { border-top: 1px solid #ddd; }
