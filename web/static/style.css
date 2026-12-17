@@ -214,3 +214,4 @@ h2.viewer-title { display: block; }
 .review h3, .reports h3 { font-size: 1em; margin: 0; }
 .revision-list, .report-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
 .revision-list li, .report-list li { padding: 0.5rem 0.75rem; border: 1px solid #ddd; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.revision-text { resize: vertical; }
