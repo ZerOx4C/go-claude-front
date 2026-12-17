@@ -210,8 +210,20 @@ h2.viewer-title { display: block; }
 .questions .error { padding: 0; }
 
 /* 修正指示と作業の記録の欄。 */
-.review, .revision-input, .reports { display: flex; flex-direction: column; gap: 0.5rem; }
+.review, .revision-editors, .reports { display: flex; flex-direction: column; gap: 0.5rem; }
 .review h3, .reports h3 { font-size: 1em; margin: 0; }
 .revision-list, .report-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
 .revision-list li, .report-list li { padding: 0.5rem 0.75rem; border: 1px solid #ddd; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.revision-text { resize: vertical; }
+.revision-label { color: #555; font-size: 0.85em; }
+/* タスク1件への修正指示の入力欄。見出しと入力欄を1つの枠に入れる。 */
+.revision-editor { border: 1px solid #999; border-radius: 6px; overflow: hidden; }
+.revision-header { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.3rem 0.3rem 0.3rem 0.6rem; background: #f4f4f4; border-bottom: 1px solid #ccc; }
+.revision-title { min-width: 0; overflow-wrap: anywhere; font-weight: bold; }
+.revision-title .ti { margin-right: 0.3em; }
+.revision-header button { flex: none; }
+.revision-text { display: block; resize: vertical; border: none; border-radius: 0; }
+/* 枠の外にはみ出す分が切れないように、フォーカスの線は内側に描く。 */
+.revision-text:focus-visible { outline: 2px solid #2a6fdb; outline-offset: -2px; }
+.revision-text:read-only { background: #f4f4f4; color: #555; }
+.revision-locked { margin: 0; padding: 0.3rem 0.6rem; color: #555; font-size: 0.9em; }
+.revision-editor .error { padding: 0.3rem 0.6rem; }

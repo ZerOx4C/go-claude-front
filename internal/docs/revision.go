@@ -9,7 +9,7 @@ import (
 // Revision は承認待ちの要望に利用者が出した修正指示1件。要望の文書に、反映済みのものを先、未反映のものを後ろに並べる。
 // 未反映のものは、要望が承認待ちなら書きかけ(反映に失敗したものを含む)、タスク化の途中なら反映中。
 type Revision struct {
-	// Task は対象のタスクの ID。要望全体への指示なら空。消えたタスクを指していることもある。
+	// Task は対象のタスクの ID。要望全体への指示なら空で、前の版の記録にだけある。消えたタスクを指していることもある。
 	Task string `yaml:"task,omitempty" json:"task,omitempty"`
 	// Title は指示を書いたときのタスクの名前。タスクが消えても、何への指示だったか分かるように残す。
 	Title string `yaml:"title,omitempty" json:"title,omitempty"`
@@ -78,9 +78,8 @@ func (s *Store) SaveRevision(id, taskID, title, text string) error {
 }
 
 // RequestRevision は承認待ちの要望を tasking にし、未反映の修正指示をすべて反映する段階に進める。
-// text は要望全体への指示。空白だけでなければ、未反映の要望全体への指示と置き換える。
 // 指示が1つも無ければ ErrEmptyRevision、承認待ちでなければ ErrStatusChanged を返す。
-func (s *Store) RequestRevision(id, text string) error {
+func (s *Store) RequestRevision(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, raw, err := s.readRaw(id)
@@ -89,9 +88,6 @@ func (s *Store) RequestRevision(id, text string) error {
 	}
 	if d.Status != StatusReview {
 		return ErrStatusChanged
-	}
-	if text = cleanRevision(text); text != "" {
-		raw.setPending(Revision{Text: text})
 	}
 	if !slices.ContainsFunc(raw.revisions, func(r Revision) bool { return !r.Applied }) {
 		return ErrEmptyRevision
@@ -103,7 +99,7 @@ func (s *Store) RequestRevision(id, text string) error {
 
 // Approve は承認待ちの要望を tasked にする。タスクへの未反映の修正指示があれば ErrPendingRevision、
 // 承認待ちでなければ ErrStatusChanged を返す。
-// 要望全体への指示は、反映に失敗して残ったものだけで、消す手段が無いため、残っていても承認できる。
+// 要望全体への指示は、前の版で反映に失敗して残ったものだけで、消す手段が無いため、残っていても承認できる。
 func (s *Store) Approve(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

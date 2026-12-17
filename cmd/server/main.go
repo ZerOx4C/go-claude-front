@@ -252,7 +252,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.RetryTask))
 	// 承認待ちの要望を承認するか、配下のタスクに保存した修正指示の反映を始める。
 	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, plainView, runner.Approve))
-	mux.HandleFunc("POST /api/requests/{id}/revise", reviseHandler(reqStore, runner))
+	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqStore, plainView, runner.ReviseRequest))
 	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(taskStore, viewTask, runner.SaveRevision))
 	// 完了の要望・タスクをアーカイブする。関係する完了の文書も一緒にアーカイブできる。
 	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqStore, plainView, runner.ArchiveRequest))
@@ -466,21 +466,6 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 			return
 		}
 		writeJSON(w, http.StatusOK, v(d))
-	}
-}
-
-// reviseHandler は、要望の配下のタスクに保存した修正指示をまとめて反映し始め、進めたあとの要望を返す。
-// 受け取る JSON は {}。要望全体への指示も一緒に出すときは {"instruction": "..."}。
-func reviseHandler(s *docs.Store, runner *pipeline.Runner) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Instruction string `json:"instruction"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		startHandler(s, plainView, func(id string) error { return runner.ReviseRequest(id, in.Instruction) })(w, r)
 	}
 }
 

@@ -16,7 +16,7 @@ const FILTER_PRESETS = [
   { label: "完了", has: (status) => status === "done" },
 ];
 
-// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも未着手か失敗なら削除でき、タスクは承認待ちでも削除できる。
+// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも削除できるのは未着手か失敗のとき。承認待ちのタスクは API では消せるが、画面では修正指示で直すので、削除ボタンを出さない。
 const KINDS = {
   request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "review", "tasked", "done", "archived"] },
   task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "asking", "failed", "done", "archived"] },
@@ -27,6 +27,8 @@ for (const [key, kind] of Object.entries(KINDS)) {
   kind.empty = document.getElementById(key + "-empty");
   kind.error = document.getElementById(key + "-error");
   kind.items = [];
+  kind.requested = 0; // 一覧を読み始めた回数
+  kind.applied = 0; // 今の items を、何回目の読み込みで得たか。0 ならまだ読めていない
   kind.filterButton = document.getElementById(key + "-filter");
   kind.filterMenu = document.getElementById(key + "-filter-menu");
   // 一覧に出す状態。アーカイブしたものは、選ぶまで隠す。
@@ -96,20 +98,41 @@ async function loadAll() {
   for (const view of [requestView, taskView]) {
     if (!view.detail || view.page.hidden) continue;
     view.renderLinks();
+    view.renderRevisionEditors();
     const item = view.kind.items.find((it) => it.id === view.detail.id);
-    if (item && item.status !== view.detail.status) view.reload();
+    if (!item) {
+      // 修正の反映で消えたタスクなど。
+      if (view.kind.applied > 0) showDetail(view, view.detail.id);
+      continue;
+    }
+    // 修正の反映では、タスクは承認待ちのまま中身が変わる。元の要望の状態が変わったら読み直す。
+    const requestChanged = statusOf(KINDS.request.items, view.detail.request) !== view.requestStatus;
+    if (item.status !== view.detail.status || requestChanged) view.reload();
   }
 }
 
+// 一覧の項目 items から id の状態を返す。無ければ undefined を返す。
+function statusOf(items, id) {
+  return items.find((it) => it.id === id)?.status;
+}
+
+// 一覧を読み直す。読めなければ理由を一覧に出して false を返す。
 async function loadList(kind) {
+  const turn = ++kind.requested;
   try {
-    kind.items = await api(kind.api);
+    const items = await api(kind.api);
+    // あとから読み始めた一覧を先に受け取っていたら、古い内容で戻さない。
+    if (turn < kind.applied) return true;
+    kind.applied = turn;
+    kind.items = items;
     updateRepoOptions(kind);
     updateFormRepoOptions();
     renderList(kind);
     kind.error.hidden = true;
+    return true;
   } catch (e) {
     showError(kind.error, kind.noun + "を読み込めませんでした: " + e.message);
+    return false;
   }
 }
 
@@ -298,6 +321,155 @@ playButton.addEventListener("click", async () => {
   }
 });
 
+// ---- 修正指示の自動保存 ----
+
+// 入力が止まってから保存するまでの時間(ミリ秒)。
+const SAVE_DELAY = 500;
+
+// タスクの ID から、そのタスクへの修正指示の書きかけを引く。要望とタスクのどちらのページも、同じ書きかけを編集する。
+// text は入力欄の内容、saved は最後に保存できた内容(保存に失敗して分からなければ null)、
+// saving は保存中の Promise、error は保存に失敗した理由、changedAt は最後に入力か保存をした時点の draftClock。
+const drafts = new Map();
+// 入力と保存のたびに増やす。文書を読み始めたあとに書きかけが変わったかを見分けるのに使う。
+let draftClock = 0;
+// 承認か修正を始めようとしている要望の ID。始まるまでのあいだ、指示を書き換えさせない。
+const submitting = new Set();
+
+function draftOf(taskID) {
+  let draft = drafts.get(taskID);
+  if (!draft) {
+    draft = { taskID, text: "", saved: "", timer: null, saving: null, error: "", changedAt: 0 };
+    drafts.set(taskID, draft);
+  }
+  return draft;
+}
+
+// サーバーから読んだ修正指示を書きかけに反映する。since は読み始めたときの draftClock。
+// 保存していない入力があるか、読み始めたあとに入力か保存をしていれば、読んだ内容の方が古いので使わない。
+function receiveDraft(taskID, instruction, since) {
+  const draft = draftOf(taskID);
+  if (draft.saving || draft.text !== draft.saved || draft.changedAt > since) return;
+  const text = instruction.replace(/\r\n?/g, "\n");
+  // サーバーは前後の空白を除いて保存する。違いがそれだけなら、入力中の表示を変えない。
+  if (draft.text.trim() === text.trim()) return;
+  draft.text = draft.saved = text;
+}
+
+function editDraft(draft, text) {
+  draft.text = text;
+  draft.changedAt = ++draftClock;
+  clearTimeout(draft.timer);
+  draft.timer = setTimeout(() => saveDraft(draft), SAVE_DELAY);
+  renderRevisions();
+}
+
+// 書きかけをすぐに保存し、最新の内容を保存できたら true を返す。
+// 順番が入れ替わらないように、保存は1つのタスクにつき1つずつ送る。保存中に変わった内容は、終わってから続けて送る。
+function saveDraft(draft) {
+  clearTimeout(draft.timer);
+  draft.saving ??= sendDraft(draft).finally(() => {
+    draft.saving = null;
+    renderRevisions();
+  });
+  return draft.saving;
+}
+
+async function sendDraft(draft) {
+  while (draft.text !== draft.saved) {
+    const text = draft.text;
+    try {
+      await putRevision(draft.taskID, text);
+      draft.saved = text;
+      draft.error = "";
+    } catch (e) {
+      // 届いてから失敗したかもしれないので、元の内容に戻しても保存し直すようにする。
+      draft.saved = null;
+      draft.error = "保存できませんでした: " + e.message;
+      if (draft.text === text) return false;
+    } finally {
+      draft.changedAt = ++draftClock;
+    }
+  }
+  return true;
+}
+
+function putRevision(taskID, text, options) {
+  return api(docURL(KINDS.task, taskID) + "/revision", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ instruction: text.trim() === "" ? "" : text }),
+    ...options,
+  });
+}
+
+// 保存していない書きかけを、入力が止まるのを待たずに保存する。
+function saveAllDrafts() {
+  for (const draft of drafts.values()) {
+    if (draft.text !== draft.saved) saveDraft(draft);
+  }
+}
+
+// 開いている詳細の、修正指示の入力欄とボタンを書きかけに合わせる。
+function renderRevisions() {
+  for (const view of [requestView, taskView]) {
+    if (view.detail) view.renderRevisionEditors();
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) saveAllDrafts();
+});
+// 画面を閉じるか読み直すと、送っている途中の保存は打ち切られる。閉じたあとも送り終わる形で送り直す。
+window.addEventListener("pagehide", () => {
+  for (const draft of drafts.values()) {
+    if (draft.text !== draft.saved) putRevision(draft.taskID, draft.text, { keepalive: true }).catch(() => {});
+  }
+});
+
+// タスク1件への修正指示の入力欄。titled なら、見出しにタスクの名前を出してタスクのページへつなぐ。
+class RevisionEditor {
+  constructor(taskID, titled) {
+    this.draft = draftOf(taskID);
+    this.titled = titled;
+    this.root = document.getElementById("revision-template").content.firstElementChild.cloneNode(true);
+    const $ = (cls) => this.root.querySelector("." + cls);
+    this.el = { title: $("revision-title"), clear: $("revision-clear"), text: $("revision-text"), locked: $("revision-locked"), error: $("revision-error") };
+    this.el.text.addEventListener("input", () => editDraft(this.draft, this.el.text.value));
+    this.el.clear.addEventListener("click", () => this.clear());
+  }
+
+  clear() {
+    if (!confirm(`「${this.title}」への修正指示を消します。よろしいですか？`)) return;
+    editDraft(this.draft, "");
+    saveDraft(this.draft);
+    this.el.text.focus();
+  }
+
+  // 書きかけに合わせる。フォーカスとカーソルの位置を失わないように、変わったものだけを書き換える。
+  render(title, editable) {
+    const el = this.el;
+    if (this.title !== title) {
+      this.title = title;
+      if (this.titled) {
+        const a = document.createElement("a");
+        a.href = pageHash(KINDS.task, this.draft.taskID);
+        a.textContent = title;
+        el.title.replaceChildren(makeIcon(KINDS.task.icon), a);
+      } else {
+        el.title.textContent = "修正指示";
+      }
+      el.text.setAttribute("aria-label", `「${title}」への修正指示`);
+      el.clear.title = "修正指示を消す";
+      el.clear.setAttribute("aria-label", `「${title}」への修正指示を消す`);
+    }
+    if (el.text.value !== this.draft.text) el.text.value = this.draft.text;
+    el.text.readOnly = !editable;
+    el.clear.disabled = !editable || this.draft.text === "";
+    el.error.textContent = this.draft.error;
+    el.error.hidden = this.draft.error === "";
+  }
+}
+
 // ---- 詳細 ----
 
 // 詳細のページ。要望とタスクで共用する。
@@ -306,6 +478,9 @@ class DetailView {
     this.kind = kind;
     this.detail = null;
     this.page = page;
+    this.generation = 0; // 読み込みのたびに増やす。前の読み込みの結果で、あとの表示を上書きしないようにする。
+    this.requestStatus = undefined; // タスクを読み始めたときの、元の要望の状態
+    this.editors = new Map(); // タスクの ID から、並べている修正指示の入力欄を引く
     const root = page.querySelector(".page-inner");
     root.append(document.getElementById("detail-template").content.cloneNode(true));
     const $ = (cls) => root.querySelector("." + cls);
@@ -314,8 +489,8 @@ class DetailView {
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
       failure: $("detail-failure"), start: $("detail-start"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
-      approve: $("detail-approve"), review: $("review"), revisionList: $("revision-list"), revisionInput: $("revision-input"),
-      revisionText: $("revision-text"), revisionError: $("revision-error"), reviseButton: $("revise-button"),
+      approve: $("detail-approve"), revise: $("detail-revise"),
+      review: $("review"), reviewHeading: $("review-heading"), revisionList: $("revision-list"), revisionEditors: $("revision-editors"),
       reports: $("reports"), reportList: $("report-list"), archive: $("detail-archive"),
       attachments: $("detail-attachments"), attachmentList: $("attachment-list"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
@@ -323,12 +498,9 @@ class DetailView {
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
     this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
-    this.el.approve.addEventListener("click", () => this.approve());
+    this.el.approve.addEventListener("click", () => this.submitReview(this.el.approve, "/approve", "承認できませんでした"));
+    this.el.revise.addEventListener("click", () => this.submitReview(this.el.revise, "/revise", "修正を始められませんでした"));
     this.el.archive.addEventListener("click", () => this.archive());
-    this.el.review.addEventListener("submit", (e) => {
-      e.preventDefault();
-      this.revise();
-    });
     this.el.questions.addEventListener("submit", (e) => {
       e.preventDefault();
       this.answer();
@@ -336,8 +508,37 @@ class DetailView {
   }
 
   // id の文書を読んで表示する。読めなければ例外にする。
+  // 読んでいるあいだに次の読み込みが始まっていたら、何もしない。
   async load(id) {
-    this.detail = await api(docURL(this.kind, id));
+    const generation = ++this.generation;
+    const since = draftClock;
+    const requests = KINDS.request.items;
+    try {
+      const detail = await api(docURL(this.kind, id));
+      // 承認待ちの要望には、タスクの数だけ入力欄を出す。承認待ちになったあとに読んだ一覧なら、タスクがそろっている。
+      if (this.kind === KINDS.request && detail.status === "review" && !(await loadList(KINDS.task))) {
+        throw new Error("タスクを読み込めませんでした");
+      }
+      if (generation !== this.generation) return;
+      this.requestStatus = statusOf(requests, detail.request);
+      this.show(detail, since);
+    } catch (e) {
+      if (generation === this.generation) throw e;
+    }
+  }
+
+  // サーバーから受け取った文書 detail を表示する。since は受け取り始めたときの draftClock。
+  show(detail, since) {
+    this.detail = detail;
+    if (this.kind === KINDS.task) {
+      receiveDraft(detail.id, detail.revision ?? "", since);
+    } else {
+      const pending = new Map(KINDS.task.items.filter((t) => t.request === detail.id).map((t) => [t.id, ""]));
+      for (const r of detail.revisions || []) {
+        if (r.task && !r.applied) pending.set(r.task, r.instruction);
+      }
+      for (const [taskID, text] of pending) receiveDraft(taskID, text, since);
+    }
     this.render();
   }
 
@@ -355,6 +556,7 @@ class DetailView {
     el.failure.hidden = true;
     el.start.hidden = true;
     el.approve.hidden = true;
+    el.revise.hidden = true;
     el.archive.hidden = true;
     el.review.hidden = true;
     el.reports.hidden = true;
@@ -395,7 +597,7 @@ class DetailView {
     // 編集は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
     const editable = isEditable(d.status);
     el.edit.hidden = !(editable && this.kind.editable);
-    el.del.hidden = !(editable || (d.status === "review" && this.kind === KINDS.task));
+    el.del.hidden = !editable;
     // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
     const failed = d.status === "failed";
     el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
@@ -499,51 +701,107 @@ class DetailView {
     }));
   }
 
-  // 出した修正指示を並べる。承認待ちの要望なら、指示の入力欄と承認のボタンも出す。
+  // 出した修正指示を、対象のタスクの名前と一緒に並べる。承認待ちなら、入力欄と承認か修正のボタンも出す。
+  // 承認待ちの要望の、タスクへの未反映の指示は、入力欄に出すので並べない。
   renderReview() {
-    const d = this.detail;
-    const el = this.el;
-    const reviewing = d.status === "review" && this.kind === KINDS.request;
-    const revisions = d.revisions || [];
-    // 反映できなかった指示は、直して出し直せるように入力欄へ戻す。
-    const last = revisions.at(-1);
-    this.unapplied = reviewing && last && !last.applied ? last.instruction : "";
-    const listed = this.unapplied ? revisions.slice(0, -1) : revisions;
-    el.review.hidden = !reviewing && listed.length === 0;
-    el.revisionList.hidden = listed.length === 0;
-    el.revisionList.replaceChildren(...listed.map((r) => {
+    const reviewing = this.detail.status === "review";
+    const listed = (this.detail.revisions || []).filter((r) => r.applied || !r.task || !reviewing);
+    this.el.revisionList.hidden = listed.length === 0;
+    this.el.revisionList.replaceChildren(...listed.map((r) => {
       const li = document.createElement("li");
-      li.textContent = r.instruction;
+      const label = document.createElement("div");
+      label.className = "revision-label";
+      label.textContent = (r.title || r.task || "要望全体") + (r.applied ? "" : reviewing ? "（未反映）" : "（反映中）");
+      const text = document.createElement("div");
+      text.textContent = r.instruction;
+      li.append(label, text);
       return li;
     }));
-    el.revisionInput.hidden = !reviewing;
-    el.revisionText.value = this.unapplied;
-    el.revisionError.hidden = true;
-    el.approve.hidden = !reviewing;
+    this.renderRevisionEditors();
   }
 
-  // 文書を次の状態に進める API を呼び、進んだあとの表示にする。失敗したら errorEl に message と理由を出す。
-  async advance(button, path, message, body = {}, errorEl = this.el.error) {
+  // 修正指示の入力欄とボタンを、今のタスクと書きかけに合わせる。
+  // 入力中のフォーカスを失わないように、入力欄は作り直さず、増減した分だけを足し引きする。
+  renderRevisionEditors() {
+    const d = this.detail;
+    const el = this.el;
+    const reviewing = d.status === "review";
+    const onRequest = this.kind === KINDS.request;
+    const tasks = !reviewing ? [] : onRequest ? KINDS.task.items.filter((t) => t.request === d.id) : [d];
+    // タスクは反映中も承認待ちのままなので、書き換えてよいかは元の要望の状態で決める。
+    const requestID = onRequest ? d.id : d.request;
+    const requestStatus = onRequest ? d.status : statusOf(KINDS.request.items, requestID);
+    const editable = requestStatus === "review" && !submitting.has(requestID);
+    for (const [id, editor] of this.editors) {
+      if (tasks.some((t) => t.id === id)) continue;
+      editor.root.remove();
+      this.editors.delete(id);
+    }
+    tasks.forEach((t, i) => {
+      let editor = this.editors.get(t.id);
+      if (!editor) {
+        editor = new RevisionEditor(t.id, onRequest);
+        this.editors.set(t.id, editor);
+        el.revisionEditors.insertBefore(editor.root, el.revisionEditors.children[i] ?? null);
+      }
+      editor.render(t.title, editable);
+      editor.el.locked.hidden = requestStatus !== "tasking" && requestStatus !== "asking";
+    });
+    el.revisionEditors.hidden = tasks.length === 0;
+    // タスクのページでは、入力欄の見出しが欄の見出しを兼ねる。
+    el.reviewHeading.hidden = !onRequest;
+    el.review.hidden = tasks.length === 0 && el.revisionList.hidden;
+    const revising = tasks.some((t) => draftOf(t.id).text.trim() !== "");
+    el.approve.hidden = !(onRequest && reviewing && !revising);
+    el.revise.hidden = !(onRequest && reviewing && revising);
+    el.approve.disabled = el.revise.disabled = submitting.has(requestID);
+  }
+
+  // 文書を次の状態に進める API を呼び、進んだあとの表示にする。失敗したら message と理由を出す。
+  // 待っているあいだに別の文書に移っていたら、その表示は変えない。
+  async advance(button, path, message, body = {}) {
+    const id = this.detail.id;
+    const since = draftClock;
     button.disabled = true;
     try {
-      this.detail = await api(docURL(this.kind, this.detail.id) + path, {
+      const detail = await api(docURL(this.kind, id) + path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      this.render();
+      if (this.detail?.id === id) {
+        this.generation++;
+        this.show(detail, since);
+      }
       await loadAll();
     } catch (e) {
-      showError(errorEl, message + ": " + e.message);
+      if (this.detail?.id === id) showError(this.el.error, message + ": " + e.message);
     } finally {
       button.disabled = false;
     }
   }
 
-  async approve() {
-    const draft = this.el.revisionText.value.trim();
-    if (draft !== "" && draft !== this.unapplied && !confirm("書きかけの修正指示は送られません。承認しますか？")) return;
-    await this.advance(this.el.approve, "/approve", "承認できませんでした");
+  // 承認待ちの要望を、承認するか修正を始める。先に、保存していない修正指示を保存し終える。保存に失敗したら始めない。
+  async submitReview(button, path, message) {
+    const id = this.detail.id;
+    if (submitting.has(id)) return;
+    submitting.add(id);
+    this.el.error.hidden = true;
+    renderRevisions();
+    try {
+      const tasks = KINDS.task.items.filter((t) => t.request === id);
+      const saved = await Promise.all(tasks.map((t) => saveDraft(draftOf(t.id))));
+      // 待っているあいだに別の要望に移っていたら、やめる。保存は済んでいるので、戻ればもう一度押せる。
+      if (this.detail?.id !== id) return;
+      if (saved.includes(false)) {
+        showError(this.el.error, message + ": 修正指示を保存できませんでした");
+        return;
+      }
+      await this.advance(button, path, message);
+    } finally {
+      submitting.delete(id);
+      renderRevisions();
+    }
   }
 
   // 開いている文書をアーカイブする。一緒にアーカイブできる文書があれば、どうするかを先に尋ねる。
@@ -576,16 +834,6 @@ class DetailView {
     } finally {
       button.disabled = false;
     }
-  }
-
-  async revise() {
-    const instruction = this.el.revisionText.value;
-    if (instruction.trim() === "") {
-      showError(this.el.revisionError, "修正指示を入力してください。");
-      this.el.revisionText.focus();
-      return;
-    }
-    await this.advance(this.el.reviseButton, "/revise", "送れませんでした", { instruction }, this.el.revisionError);
   }
 
   async remove() {
@@ -1239,6 +1487,7 @@ async function showDetail(view, id) {
 let routedHash = null;
 
 async function route() {
+  saveAllDrafts();
   // 案内を出しているあいだは、書きかけのフォームを捨てないようにページを切り替えない。案内を閉じるときに合わせる。
   if (document.body.classList.contains("gated")) return;
   routedHash = location.hash;

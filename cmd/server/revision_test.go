@@ -22,7 +22,7 @@ func TestRevisionAPI(t *testing.T) {
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqs, plainView))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(tasks, taskView(reqs)))
 	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(tasks, taskView(reqs), runner.SaveRevision))
-	mux.HandleFunc("POST /api/requests/{id}/revise", reviseHandler(reqs, runner))
+	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqs, plainView, runner.ReviseRequest))
 	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqs, plainView, runner.Approve))
 	type detail struct {
 		docs.Detail
@@ -78,8 +78,12 @@ func TestRevisionAPI(t *testing.T) {
 	if d := call("GET", taskPath, "", http.StatusOK); d.Revision != "" || !strings.Contains(d.Body, "直して") {
 		t.Errorf("revised = %+v", d)
 	}
-	// 今の画面が送る、要望全体への指示。
-	call("POST", reqPath+"/revise", `{"instruction": "全体"}`, http.StatusOK)
+	// 要望全体への指示は受け付けない。前の版で反映に失敗して残っているものは、まとめて反映する。
+	call("POST", reqPath+"/revise", `{"instruction": "全体"}`, http.StatusBadRequest)
+	if err := reqs.SaveRevision(req.ID, "", "", "全体"); err != nil {
+		t.Fatal(err)
+	}
+	call("POST", reqPath+"/revise", "{}", http.StatusOK)
 	wait()
 	d := call("GET", reqPath, "", http.StatusOK)
 	if d.Status != docs.StatusReview || len(d.Revisions) != 2 || d.Revisions[1] != (docs.Revision{Text: "全体", Applied: true}) {

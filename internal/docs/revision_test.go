@@ -46,7 +46,7 @@ func TestSaveRevision(t *testing.T) {
 	save("b", "B")
 
 	// 反映中は書き換えられない。終わると、すべて反映済みになる。
-	if err := s.RequestRevision(it.ID, ""); err != nil {
+	if err := s.RequestRevision(it.ID); err != nil {
 		t.Fatal(err)
 	}
 	for _, text := range []string{"別", ""} {
@@ -66,7 +66,7 @@ func TestSaveRevision(t *testing.T) {
 	next := Revision{Task: "a", Title: "名前a", Text: "次"}
 	want(StatusReview, a, b, next)
 	save("a", "")
-	if err := s.RequestRevision(it.ID, " "); !errors.Is(err, ErrEmptyRevision) {
+	if err := s.RequestRevision(it.ID); !errors.Is(err, ErrEmptyRevision) {
 		t.Fatalf("empty revision err = %v", err)
 	}
 	if err := s.Approve(it.ID); err != nil {

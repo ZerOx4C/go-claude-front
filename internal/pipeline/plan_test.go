@@ -83,10 +83,11 @@ func TestRevise(t *testing.T) {
 			Delete: []string{in.Tasks[0].ID},
 		}, nil
 	})
-	if err := e.r.ReviseRequest(id, " \n"); !errors.Is(err, docs.ErrEmptyRevision) {
+	if err := e.r.ReviseRequest(id); !errors.Is(err, docs.ErrEmptyRevision) {
 		t.Fatalf("empty revision err = %v", err)
 	}
-	if err := e.r.ReviseRequest(id, " 直して "); err != nil {
+	e.save(t, tasks[0].ID, " 直して ")
+	if err := e.r.ReviseRequest(id); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
@@ -97,7 +98,7 @@ func TestRevise(t *testing.T) {
 	if err := e.r.Approve(id); !errors.Is(err, docs.ErrStatusChanged) {
 		t.Fatalf("approve while asking err = %v", err)
 	}
-	if err := e.r.ReviseRequest(id, "別の指示"); !errors.Is(err, docs.ErrStatusChanged) {
+	if err := e.r.ReviseRequest(id); !errors.Is(err, docs.ErrStatusChanged) {
 		t.Fatalf("revise while asking err = %v", err)
 	}
 	if err := e.r.AnswerRequest(id, map[int]docs.Answer{0: {Text: "全部"}}); err != nil {
@@ -106,7 +107,7 @@ func TestRevise(t *testing.T) {
 	e.wait(t, 1)
 
 	d, _ := e.reqs.Get(id)
-	if d.Status != docs.StatusReview || !slices.Equal(d.Revisions, []docs.Revision{{Text: "直して", Applied: true}}) || len(d.Questions) != 1 {
+	if d.Status != docs.StatusReview || !slices.Equal(d.Revisions, []docs.Revision{{Task: tasks[0].ID, Title: tasks[0].Title, Text: "直して", Applied: true}}) || len(d.Questions) != 1 {
 		t.Fatalf("request = %+v", d)
 	}
 	got, _ := e.r.tasksOf(id)
@@ -140,7 +141,8 @@ func TestReviseDeletePrunesDepends(t *testing.T) {
 	e, id, tasks := proposed(t, func(in Input) (Plan, error) {
 		return Plan{Delete: []string{in.Tasks[0].ID}}, nil
 	})
-	if err := e.r.ReviseRequest(id, "1件目は要らない"); err != nil {
+	e.save(t, tasks[0].ID, "要らない")
+	if err := e.r.ReviseRequest(id); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
@@ -176,13 +178,15 @@ func TestBadPlans(t *testing.T) {
 				p.Session = "s"
 				return p, nil
 			})
-			if err := e.r.ReviseRequest(id, "指示1"); err != nil {
+			want := docs.Revision{Task: tasks[0].ID, Title: tasks[0].Title, Text: "指示1"}
+			e.save(t, want.Task, want.Text)
+			if err := e.r.ReviseRequest(id); err != nil {
 				t.Fatal(err)
 			}
 			e.wait(t, 1)
 			// 修正に失敗したら、タスクはそのままで承認待ちに戻る。会話は続けない。
 			d, _ := e.reqs.Get(id)
-			if d.Status != docs.StatusReview || !strings.Contains(d.Error, tt.want) || !slices.Equal(d.PendingRevisions(), []docs.Revision{{Text: "指示1"}}) || d.Session != "" {
+			if d.Status != docs.StatusReview || !strings.Contains(d.Error, tt.want) || !slices.Equal(d.PendingRevisions(), []docs.Revision{want}) || d.Session != "" {
 				t.Errorf("request = %+v", d)
 			}
 			got, _ := e.r.tasksOf(id)
@@ -192,12 +196,14 @@ func TestBadPlans(t *testing.T) {
 
 			// 出し直すと、反映できなかった指示を置き換える。
 			e.r.p = DummyPlanner{}
-			if err := e.r.ReviseRequest(id, "指示2"); err != nil {
+			e.save(t, want.Task, "指示2")
+			if err := e.r.ReviseRequest(id); err != nil {
 				t.Fatal(err)
 			}
 			e.wait(t, 1)
+			want.Text, want.Applied = "指示2", true
 			d, _ = e.reqs.Get(id)
-			if d.Status != docs.StatusReview || d.Error != "" || !slices.Equal(d.Revisions, []docs.Revision{{Text: "指示2", Applied: true}}) {
+			if d.Status != docs.StatusReview || d.Error != "" || !slices.Equal(d.Revisions, []docs.Revision{want}) {
 				t.Errorf("after resend = %+v", d)
 			}
 		})

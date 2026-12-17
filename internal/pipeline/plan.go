@@ -64,7 +64,7 @@ type Planner interface {
 
 // DummyPlanner は Claude を使わないときの Planner。画面の動きを確かめられるよう、決まった案を返す。
 // 初めてなら、仮の質問をしてから、要望と同じ名前と本文のタスクを1件作る。依存先には、ほかの要望のタスクを1件選ぶ。
-// タスクへの修正指示は、そのタスクの本文に書き足す。要望全体への修正指示は、最初のタスクの本文に書き足したうえで、
+// タスクへの修正指示は、そのタスクの本文に書き足す。要望全体への修正指示(前の版の記録にだけある)は、最初のタスクの本文に書き足したうえで、
 // 最後のタスクに指示が無ければ消し、あれば(タスクが1件だけのときも)1件足す。
 type DummyPlanner struct {
 	Delay time.Duration
@@ -438,10 +438,9 @@ func (r *Runner) DropOrphanRevisions(id string) {
 }
 
 // ReviseRequest は承認待ちの要望 id の、保存済みの修正指示をまとめてタスクに反映し始める。直し終わりは待たない。
-// text は要望全体への指示。空でなければ記録し、一緒に反映する。
-func (r *Runner) ReviseRequest(id, text string) error {
+func (r *Runner) ReviseRequest(id string) error {
 	r.DropOrphanRevisions(id)
-	if err := r.requests.RequestRevision(id, text); err != nil {
+	if err := r.requests.RequestRevision(id); err != nil {
 		return err
 	}
 	r.goRun(id, r.runRequest)

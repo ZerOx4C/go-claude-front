@@ -154,17 +154,11 @@
       <button class="answer-button primary" type="submit">回答する</button>
     </div>
   </form>
-  <form class="review" hidden>
-    <h3>修正指示</h3>
+  <section class="review" hidden>
+    <h3 class="review-heading">修正指示</h3>
     <ul class="revision-list"></ul>
-    <div class="revision-input">
-      <textarea class="revision-text" rows="4" aria-label="修正指示"></textarea>
-      <p class="revision-error error" hidden></p>
-      <div class="actions">
-        <button class="revise-button" type="submit">修正を指示する</button>
-      </div>
-    </div>
-  </form>
+    <div class="revision-editors"></div>
+  </section>
   <section class="reports" hidden>
     <h3>作業の記録</h3>
     <ul class="report-list"></ul>
@@ -176,8 +170,22 @@
     <button class="detail-edit" type="button">編集</button>
     <button class="detail-start primary" type="button"></button>
     <button class="detail-approve primary" type="button">承認する</button>
+    <button class="detail-revise primary" type="button">修正する</button>
     <button class="detail-archive" type="button">アーカイブ</button>
     <a class="detail-close button" href="#/">一覧へ戻る</a>
+  </div>
+</template>
+
+<!-- タスク1件への修正指示の入力欄。要望のページではタスクの数だけ並べ、タスクのページでは1つだけ出す。 -->
+<template id="revision-template">
+  <div class="revision-editor">
+    <div class="revision-header">
+      <span class="revision-title"></span>
+      <button class="revision-clear icon-button" type="button"><i class="ti ti-eraser" aria-hidden="true"></i></button>
+    </div>
+    <textarea class="revision-text" rows="3" placeholder="このタスクへの修正指示を書いてください。"></textarea>
+    <p class="revision-locked" hidden>修正の反映中は編集できません。</p>
+    <p class="revision-error error" hidden></p>
   </div>
 </template>
 </body>

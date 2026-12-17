@@ -39,7 +39,7 @@ func TestReviseByTask(t *testing.T) {
 		}
 		return Plan{Delete: []string{in.Tasks[0].ID}}, nil
 	})
-	if err := e.r.ReviseRequest(id, ""); !errors.Is(err, docs.ErrEmptyRevision) {
+	if err := e.r.ReviseRequest(id); !errors.Is(err, docs.ErrEmptyRevision) {
 		t.Fatalf("revise without revisions err = %v", err)
 	}
 	e.save(t, tasks[0].ID, "指示1")
@@ -56,7 +56,7 @@ func TestReviseByTask(t *testing.T) {
 	}
 	revise := func() {
 		t.Helper()
-		if err := e.r.ReviseRequest(id, ""); err != nil {
+		if err := e.r.ReviseRequest(id); err != nil {
 			t.Fatal(err)
 		}
 		e.wait(t, 1)
@@ -101,7 +101,7 @@ func TestResumeRevision(t *testing.T) {
 	e.r.ctx = ctx
 	e.save(t, tasks[0].ID, "指示1")
 	want := e.revisions(t, id)
-	if err := e.r.ReviseRequest(id, ""); err != nil {
+	if err := e.r.ReviseRequest(id); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
@@ -157,7 +157,7 @@ func TestReviseAllDeletedMeanwhile(t *testing.T) {
 	})
 	e.save(t, tasks[0].ID, "指示1")
 	e.save(t, tasks[1].ID, "指示2")
-	if err := e.r.ReviseRequest(id, ""); err != nil {
+	if err := e.r.ReviseRequest(id); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
@@ -170,12 +170,15 @@ func TestReviseAllDeletedMeanwhile(t *testing.T) {
 	}
 }
 
-// 仮の実装に、タスクへの指示と要望全体への指示を一緒に渡しても、反映できる案になる。
+// 仮の実装に、タスクへの指示と、前の版で残った要望全体への指示を一緒に渡しても、反映できる案になる。
 func TestDummyRevisions(t *testing.T) {
 	e, id, tasks := proposed(t, nil)
 	e.r.p = DummyPlanner{}
 	e.save(t, tasks[1].ID, "指示2")
-	if err := e.r.ReviseRequest(id, "全体"); err != nil {
+	if err := e.reqs.SaveRevision(id, "", "", "全体"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.ReviseRequest(id); err != nil {
 		t.Fatal(err)
 	}
 	e.wait(t, 1)
