@@ -11,6 +11,9 @@
 // タスクは承認されても自動では始めない。再生モードのあいだだけ、依存先がすべて完了したタスクを始める。
 // 一時停止モードでは新しく始めない(作業中のものは続ける)。起動したときは一時停止モード。
 //
+// 作業の途中でアプリが止まったタスクは、次の起動で interrupted(中断)にする。
+// 中断のタスクは、再生モードのあいだに未着手のタスクと同じように拾うか、利用者が再開したときに、作業の続きから進める。
+//
 // タスク化や作業の途中で利用者の判断が要るときは、質問を文書に記録して asking にする。
 // すべての質問に回答されたら tasking・working に戻し、回答の入った文書で処理をやり直す。
 //
@@ -85,7 +88,8 @@ type Runner struct {
 }
 
 // NewRunner は Runner を一時停止モードで返す。ctx が終わると進行中の処理をやめる。
-// やめた要望やタスクは tasking・working のまま残り、次の起動の Resume で続ける。
+// やめた要望は tasking のまま残り、次の起動の Resume で続ける。
+// やめたタスクは working のまま残り、次の起動の Resume で interrupted にする。
 func NewRunner(ctx context.Context, requests, tasks *docs.Store, p Planner, w Worker) *Runner {
 	return &Runner{ctx: ctx, requests: requests, tasks: tasks, p: p, w: w, done: func(string) {}}
 }
@@ -106,7 +110,7 @@ func (r *Runner) SetPlaying(playing bool) {
 	r.Schedule()
 }
 
-// Schedule は再生モードなら、未着手のタスクのうち依存先がすべて完了したものを始める。
+// Schedule は再生モードなら、未着手と中断のタスクのうち依存先がすべて完了したものを始める。中断のタスクは続きから進める。
 // アーカイブ済みの依存先も完了したものとする。依存先が見つからない(削除された)ときは、完了したものとみなす。
 // 始めたタスクは working にしてから戻る。タスクが増えたとき、完了したとき、削除したときに呼ぶ。
 func (r *Runner) Schedule() {
@@ -126,7 +130,12 @@ func (r *Runner) Schedule() {
 	}
 	// 古いものから始める。
 	for _, t := range slices.Backward(list) {
-		if t.Status != docs.StatusOpen {
+		start := r.StartTask
+		switch t.Status {
+		case docs.StatusOpen:
+		case docs.StatusInterrupted:
+			start = r.ResumeTask
+		default:
 			continue
 		}
 		ready := true
@@ -139,7 +148,7 @@ func (r *Runner) Schedule() {
 		if !ready {
 			continue
 		}
-		if err := r.StartTask(t.ID); err != nil && !errors.Is(err, docs.ErrStatusChanged) {
+		if err := start(t.ID); err != nil && !errors.Is(err, docs.ErrStatusChanged) {
 			log.Printf("schedule: start task %s: %v", t.ID, err)
 		}
 	}
@@ -179,6 +188,16 @@ func (r *Runner) RetryTask(id string) error {
 	return nil
 }
 
+// ResumeTask は中断したタスク id の作業を続ける。RetryTask と同じく、一時停止モードでも始める。
+// 依存先は、中断する前に始めたときに完了している。
+func (r *Runner) ResumeTask(id string) error {
+	if err := r.tasks.SetStatus(id, docs.StatusInterrupted, docs.StatusWorking); err != nil {
+		return err
+	}
+	r.goRun(id, r.runTask)
+	return nil
+}
+
 // AnswerRequest は質問中の要望 id に回答を記録する。すべての質問に回答されたら、タスク化を再開する。
 func (r *Runner) AnswerRequest(id string, answers map[int]docs.Answer) error {
 	return r.answer(r.requests, id, answers, docs.StatusTasking, r.runRequest)
@@ -203,14 +222,21 @@ func (r *Runner) answer(s *docs.Store, id string, answers map[int]docs.Answer, r
 	return nil
 }
 
-// Resume は前回の終了で途中で止まった要望(tasking)とタスク(working)の処理を続ける。
-// 質問中(asking)のまま、すべて回答済みになっているもの(回答の記録と再開のあいだで止まったもの)も再開する。
-// 未着手のタスクは、再生モードにするまで始めない。
+// Resume は起動したときに呼び、前回の終了で途中で止まったものを片付ける。
+// 要望は、タスク化の途中(tasking)のものを続ける。
+// タスクは、作業の途中(working)のものを続けずに中断(interrupted)にする。正常な終了か異常終了かは問わない。
+// 質問中(asking)のまま、すべて回答済みになっているもの(回答の記録と再開のあいだで止まったもの)は、
+// 要望なら再開し、タスクなら中断にする。未着手と中断のタスクは、再生モードにするまで始めない。
 func (r *Runner) Resume() error {
-	if err := r.resume(r.requests, docs.StatusTasking, r.runRequest); err != nil {
+	if err := r.resume(r.requests, docs.StatusTasking, func(id string) error {
+		r.goRun(id, r.runRequest)
+		return nil
+	}); err != nil {
 		return err
 	}
-	if err := r.resume(r.tasks, docs.StatusWorking, r.runTask); err != nil {
+	if err := r.resume(r.tasks, docs.StatusWorking, func(id string) error {
+		return r.tasks.SetStatus(id, docs.StatusWorking, docs.StatusInterrupted)
+	}); err != nil {
 		return err
 	}
 	// 承認の途中で止まっていたら、残りのタスクも open にする。
@@ -229,7 +255,8 @@ func (r *Runner) Resume() error {
 	return nil
 }
 
-func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
+// resume は running のままの文書と、すべて回答済みの asking の文書(running に戻してから)を stopped に渡す。
+func (r *Runner) resume(s *docs.Store, running string, stopped func(id string) error) error {
 	list, err := s.List()
 	if err != nil {
 		return err
@@ -237,7 +264,9 @@ func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
 	for _, it := range list {
 		switch it.Status {
 		case running:
-			r.goRun(it.ID, run)
+			if err := stopped(it.ID); err != nil {
+				return err
+			}
 		case docs.StatusAsking:
 			d, err := s.Get(it.ID)
 			if err != nil {
@@ -247,7 +276,9 @@ func (r *Runner) resume(s *docs.Store, running string, run func(string)) error {
 				if err := s.SetStatus(it.ID, docs.StatusAsking, running); err != nil {
 					return err
 				}
-				r.goRun(it.ID, run)
+				if err := stopped(it.ID); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -321,7 +352,7 @@ func (r *Runner) runTask(id string) {
 	}
 	if err != nil {
 		if r.ctx.Err() != nil {
-			return // 終了のための中断。working のまま残し、次の起動で続ける
+			return // 終了のための中断。working のまま残し、次の起動で interrupted にする
 		}
 		log.Printf("working %s: %v", id, err)
 		if err := r.tasks.Fail(id, docs.StatusWorking, docs.StatusFailed, err.Error()); err != nil {

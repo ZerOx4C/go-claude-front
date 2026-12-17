@@ -249,3 +249,18 @@ func TestFail(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestInterruptedCanDeleteButNotUpdate(t *testing.T) {
+	s := NewStore(t.TempDir())
+	it, _ := s.Add("タスク", "test-slug", "本文")
+	s.SetStatus(it.ID, StatusOpen, StatusWorking)
+	if err := s.SetStatus(it.ID, StatusWorking, StatusInterrupted); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Update(it.ID, "x", "y"); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("Update err = %v", err)
+	}
+	if err := s.Delete(it.ID); err != nil {
+		t.Fatal(err)
+	}
+}

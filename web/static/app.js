@@ -1,7 +1,7 @@
 "use strict";
 
 // 文書の status の値を画面の表示名にする。知らない値はそのまま出す。
-const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", asking: "質問中", done: "完了", failed: "失敗", archived: "アーカイブ" };
+const STATUS_LABELS = { open: "未着手", tasking: "タスク化中", review: "承認待ち", tasked: "タスク化済", working: "作業中", interrupted: "中断", asking: "質問中", done: "完了", failed: "失敗", archived: "アーカイブ" };
 
 // タスクの difficulty の値を画面の表示名にする。
 const DIFFICULTY_LABELS = { standard: "標準", hard: "難しい" };
@@ -16,10 +16,10 @@ const FILTER_PRESETS = [
   { label: "完了", has: (status) => status === "done" },
 ];
 
-// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも削除できるのは未着手か失敗のとき。承認待ちのタスクは API では消せるが、画面では修正指示で直すので、削除ボタンを出さない。
+// 一覧の種類ごとの設定。statuses は取りうる状態を進む順に並べたもの。要望は編集でき、タスクは編集できない。どちらも削除できるのは未着手か失敗のときで、タスクは中断のときも削除できる。承認待ちのタスクは API では消せるが、画面では修正指示で直すので、削除ボタンを出さない。
 const KINDS = {
   request: { api: "/api/requests", noun: "要望", icon: "ti-flag", editable: true, statuses: ["open", "tasking", "asking", "failed", "review", "tasked", "done", "archived"] },
-  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "asking", "failed", "done", "archived"] },
+  task: { api: "/api/tasks", noun: "タスク", icon: "ti-clipboard-check", editable: false, statuses: ["review", "open", "working", "interrupted", "asking", "failed", "done", "archived"] },
 };
 for (const [key, kind] of Object.entries(KINDS)) {
   kind.key = key;
@@ -487,7 +487,7 @@ class DetailView {
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
-      failure: $("detail-failure"), start: $("detail-start"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
+      failure: $("detail-failure"), start: $("detail-start"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       approve: $("detail-approve"), revise: $("detail-revise"),
       review: $("review"), reviewHeading: $("review-heading"), revisionList: $("revision-list"), revisionEditors: $("revision-editors"),
@@ -498,6 +498,7 @@ class DetailView {
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
     this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
+    this.el.resume.addEventListener("click", () => this.advance(this.el.resume, "/resume", "再開できませんでした"));
     this.el.approve.addEventListener("click", () => this.submitReview(this.el.approve, "/approve", "承認できませんでした"));
     this.el.revise.addEventListener("click", () => this.submitReview(this.el.revise, "/revise", "修正を始められませんでした"));
     this.el.archive.addEventListener("click", () => this.archive());
@@ -597,11 +598,15 @@ class DetailView {
     // 編集は未着手か失敗のものだけ。タスク化を始めたあとに要望を書き換えると、タスクと食い違うため。
     const editable = isEditable(d.status);
     el.edit.hidden = !(editable && this.kind.editable);
-    el.del.hidden = !editable;
+    // 中断のタスクは、失敗と同じく作業が止まっているので削除できる。
+    const interrupted = d.status === "interrupted";
+    el.del.hidden = !(editable || interrupted);
     // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
     const failed = d.status === "failed";
     el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
     el.start.textContent = failed ? "やり直す" : "タスク化を始める";
+    // 中断のタスクは、一時停止モードでも続きから再開できる。
+    el.resume.hidden = !interrupted;
     el.archive.hidden = d.status !== "done";
   }
 

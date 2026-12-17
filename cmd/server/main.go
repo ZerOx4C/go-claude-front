@@ -250,6 +250,8 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
 	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, plainView, runner.StartRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.RetryTask))
+	// 中断したタスクの作業を続きから進める。一時停止モードでも始める。
+	mux.HandleFunc("POST /api/tasks/{id}/resume", startHandler(taskStore, viewTask, runner.ResumeTask))
 	// 承認待ちの要望を承認するか、配下のタスクに保存した修正指示の反映を始める。
 	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, plainView, runner.Approve))
 	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqStore, plainView, runner.ReviseRequest))
@@ -325,7 +327,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	default:
 	}
 
-	// 中断した要望とタスクは、次に起動したときに続きから進める。
+	// 中断した要望は、次に起動したときに続きから進める。タスクは次の起動で中断の状態にする。
 	cancelWork()
 	login.Close()
 	wait, cancel := context.WithTimeout(context.Background(), 30*time.Second)

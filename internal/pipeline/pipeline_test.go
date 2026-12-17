@@ -248,7 +248,7 @@ func TestRetryTask(t *testing.T) {
 }
 
 func TestResume(t *testing.T) {
-	e := setup(t, quickPlanner{}, quickWorker{})
+	e := setupPaused(t, quickPlanner{}, quickWorker{})
 	// タスクは作ったが review にする前に止まった要望。
 	reqC, _ := e.reqs.Add("要望C", "test-slug", "")
 	e.reqs.SetStatus(reqC.ID, docs.StatusOpen, docs.StatusTasking)
@@ -267,9 +267,15 @@ func TestResume(t *testing.T) {
 	if err := e.r.Resume(); err != nil {
 		t.Fatal(err)
 	}
-	e.wait(t, 3) // 要望C のタスク化、要望D のタスクの作業、要望E のタスクの作業
+	e.wait(t, 1) // 要望C のタスク化
+	// 作業の途中で止まったタスクは、続けずに中断にする。一時停止モードなので始めない。
+	if s := e.status(t, e.tasks, taskD.ID); s != docs.StatusInterrupted {
+		t.Fatalf("taskD after resume = %q", s)
+	}
 	e.approve(t, reqC.ID)
-	e.wait(t, 1) // 要望C のタスクの作業
+	// 再生モードにすると、中断のタスクも未着手のタスクと一緒に始まる。
+	e.r.SetPlaying(true)
+	e.wait(t, 3) // 要望C・D・E のタスクの作業
 
 	for _, id := range []string{reqC.ID, reqD.ID, reqE.ID} {
 		if s := e.status(t, e.reqs, id); s != docs.StatusDone {
@@ -370,6 +376,88 @@ func TestResumeAnsweredAsking(t *testing.T) {
 	}
 	if s := e.status(t, e.reqs, waiting.ID); s != docs.StatusAsking {
 		t.Fatalf("waiting status = %q", s)
+	}
+}
+
+func TestResumeInterruptsAnsweredAskingTask(t *testing.T) {
+	e := setupPaused(t, quickPlanner{}, quickWorker{})
+	answered, _ := e.tasks.Add("回答済み", "test-slug", "")
+	waiting, _ := e.tasks.Add("回答待ち", "test-slug", "")
+	for _, id := range []string{answered.ID, waiting.ID} {
+		e.tasks.SetStatus(id, docs.StatusOpen, docs.StatusWorking)
+		e.tasks.AskQuestions(id, docs.StatusWorking, dummyQuestions("x"))
+	}
+	if _, err := e.tasks.Answer(answered.ID, answerAll(dummyQuestions("x"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.r.Active(); n != 0 {
+		t.Fatalf("active after resume = %d", n)
+	}
+	if s := e.status(t, e.tasks, answered.ID); s != docs.StatusInterrupted {
+		t.Fatalf("answered status = %q", s)
+	}
+	if s := e.status(t, e.tasks, waiting.ID); s != docs.StatusAsking {
+		t.Fatalf("waiting status = %q", s)
+	}
+}
+
+func TestResumeTask(t *testing.T) {
+	e := setupPaused(t, quickPlanner{}, quickWorker{})
+	task, _ := e.tasks.Add("タスク", "test-slug", "")
+	if err := e.r.ResumeTask(task.ID); !errors.Is(err, docs.ErrStatusChanged) {
+		t.Fatalf("ResumeTask on open task err = %v", err)
+	}
+	e.tasks.SetStatus(task.ID, docs.StatusOpen, docs.StatusWorking)
+	if err := e.r.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	// 中断のタスクは、一時停止モードでは自動で始めない。
+	e.r.Schedule()
+	if s := e.status(t, e.tasks, task.ID); s != docs.StatusInterrupted {
+		t.Fatalf("status after schedule = %q", s)
+	}
+	// 再開は一時停止モードでもできる。
+	if err := e.r.ResumeTask(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if s := e.status(t, e.tasks, task.ID); s != docs.StatusDone {
+		t.Fatalf("status after resume = %q", s)
+	}
+}
+
+func TestInterruptedBlocksDependents(t *testing.T) {
+	e := setupPaused(t, chain, quickWorker{Delay: 30 * time.Millisecond})
+	req, _ := e.reqs.Add("要望", "test-slug", "")
+	e.r.StartRequest(req.ID)
+	e.wait(t, 1)
+	e.approve(t, req.ID)
+	list, _ := e.tasks.List()
+	first, second := list[1], list[0]
+	// 1件目の作業中に止まり、次の起動で中断になった。
+	e.tasks.SetStatus(first.ID, docs.StatusOpen, docs.StatusWorking)
+	if err := e.r.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	e.r.CheckRequestDone(req.ID)
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusTasked {
+		t.Fatalf("request with interrupted task = %q", s)
+	}
+
+	// 再生すると1件目が続きから進み、2件目は1件目が終わるまで始まらない。
+	e.r.SetPlaying(true)
+	if s := e.status(t, e.tasks, first.ID); s != docs.StatusWorking {
+		t.Fatalf("first after play = %q", s)
+	}
+	if s := e.status(t, e.tasks, second.ID); s != docs.StatusOpen {
+		t.Fatalf("second after play = %q", s)
+	}
+	e.wait(t, 2)
+	if s := e.status(t, e.reqs, req.ID); s != docs.StatusDone {
+		t.Fatalf("request = %q", s)
 	}
 }
 

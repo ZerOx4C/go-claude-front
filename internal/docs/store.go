@@ -31,6 +31,9 @@ const (
 	StatusTasked = "tasked"
 	// StatusWorking はタスクの作業中。
 	StatusWorking = "working"
+	// StatusInterrupted はタスクの作業の中断。作業中(または回答がそろって再開を待つ質問中)のまま止まったタスクを、起動したときにこの状態にする。
+	// 再生モードのあいだか、利用者が再開したときに、作業の続きから進める。
+	StatusInterrupted = "interrupted"
 	// StatusAsking は質問中。タスク化や作業の途中で質問を記録し、利用者の回答を待っている。
 	StatusAsking = "asking"
 	// StatusDone は完了。タスクは作業を終えた状態、要望はすべてのタスクが完了した状態。
@@ -95,10 +98,10 @@ func (it Item) Editable() bool {
 	return it.Status == StatusOpen || it.Status == StatusFailed
 }
 
-// Deletable は削除できる状態なら true を返す。編集できるもののほか、承認待ちのタスクも消せる。
-// 承認待ちの要望は、タスクが残ってしまうので消せない。
+// Deletable は削除できる状態なら true を返す。編集できるもののほか、承認待ちと中断のタスクも消せる。
+// 中断は、失敗と同じく作業が止まっているので消せる。承認待ちの要望は、タスクが残ってしまうので消せない。
 func (it Item) Deletable() bool {
-	return it.Editable() || it.Status == StatusReview && it.Request != ""
+	return it.Editable() || it.Status == StatusInterrupted || it.Status == StatusReview && it.Request != ""
 }
 
 // Detail は文書1件の見出し情報と本文。
