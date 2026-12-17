@@ -1,0 +1,2 @@
+# cmd.exeは、改行がLFのbatを正しく読めないことがある
+*.bat text eol=crlf

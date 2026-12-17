@@ -16,7 +16,7 @@
 
 - Windows(WebView2ランタイム)。ほかのOSでは、ウィンドウの代わりにブラウザから使う
 - Go 1.26 以上
-- make(Git Bash または WSL から実行)
+- make(Git Bash または WSL から実行。`setup.bat` を使うなら、Windowsの `PATH` にも通しておく)
 - git
 - Claude Code(`claude` コマンド。未ログインなら、起動したときに出る案内からログインできる)。仮の実装で動かすだけなら要らない
 
@@ -47,6 +47,19 @@ make build
 できた `bin/go-claude-front.exe` を開く。エクスプローラーから開いてもよい。すでに開いていれば、そのウィンドウを手前に出す。ウィンドウを閉じるとアプリも終了し、処理中だったものは次の起動で続きから進む。
 
 `-browser` を付けて起動すると、ウィンドウを開かずにサーバーとして動く。`http://127.0.0.1:8080/` を開き、止めるときは Ctrl+C を押す。
+
+### 別のフォルダに設置する
+
+実行ファイルを、リポジトリの外の好きなフォルダに置いて使える(Windowsのみ)。
+
+1. リポジトリ直下の `gen_setup.bat` を実行する。同じ場所に `setup.bat` ができる。
+2. `setup.bat` を、設置したいフォルダへ移して実行する。ビルドした `go-claude-front.exe` と、`config.example.yaml` を複製した `config.yaml` が、そのフォルダにできる。
+3. `config.yaml` を「セットアップ」のとおりに書き換える。相対パスは設置したフォルダから数えるので、`workspace_dir` は必ず確かめる。
+4. `go-claude-front.exe` を開く。
+
+アップデートするときは、リポジトリを新しくし、アプリを閉じてから、同じ `setup.bat` をもう一度実行する。実行ファイルだけが置き換わり、`config.yaml` とデータは変わらない。リポジトリを別の場所へ移したら、`gen_setup.bat` からやり直す。
+
+### 開発時
 
 開発時の起動は [docs/development.md](docs/development.md) の「動作確認」にある。引数なしの `make` で、ターゲットの一覧が出る。
 
