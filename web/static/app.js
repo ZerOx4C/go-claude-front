@@ -203,8 +203,10 @@ const collapsed = new Set();
 // 一覧とツリーを切り替える。絞り込み・再生・追加のボタンとエラーは1つずつしか無いので、出す方へ移す。
 function setTreeMode(on) {
   treeMode = on;
-  treeToggle.setAttribute("aria-pressed", String(on));
-  treeToggle.title = on ? "ツリー表示: 有効" : "ツリー表示: 無効";
+  const now = on ? "ツリー" : "リスト";
+  document.getElementById("tree-toggle-icon").className = on ? "ti ti-list-tree" : "ti ti-list";
+  document.getElementById("tree-toggle-label").textContent = now;
+  treeToggle.title = treeToggle.ariaLabel = `表示の切り替え(今は${now})`;
   const { request, task } = KINDS;
   const taskActions = [playButton, task.filterButton];
   if (on) {
@@ -1661,7 +1663,6 @@ async function route() {
     const m = location.hash.match(pattern);
     if (!m) continue;
     for (const p of document.querySelectorAll(".page")) p.hidden = p.id !== page;
-    treeToggle.hidden = page !== "page-list";
     formReposMenu.hidePopover(); // 開いたままページを移っても、残らないようにする。
     viewer.close(); // ブラウザの「戻る」などでページを移ったら、ポップアップも閉じる。
     archiveDialog.close();

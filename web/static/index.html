@@ -19,7 +19,6 @@
 <header class="app-header">
   <h1><a href="#/" class="app-title"><i class="ti ti-bolt" aria-hidden="true"></i>go-claude-front</a></h1>
   <div class="header-actions">
-    <button id="tree-toggle" type="button" class="icon-button" aria-label="ツリー表示" aria-pressed="false" title="ツリー表示: 無効" hidden><i class="ti ti-list-tree" aria-hidden="true"></i></button>
     <button id="usage-button" type="button" class="usage-button unavailable" popovertarget="usage-popup" aria-label="使用量(取得中)" title="使用量(取得中)">
       <svg class="usage-meter" viewBox="0 0 36 36" aria-hidden="true">
         <circle class="usage-meter-track" cx="18" cy="18" r="15"/>
@@ -61,6 +60,7 @@
 <main id="page-list" class="page" hidden>
   <div class="repo-bar">
     <button id="repo-filter" type="button" popovertarget="repo-filter-menu" aria-label="リポジトリの絞り込み"><i class="ti ti-database" aria-hidden="true"></i><span id="repo-filter-label">すべて</span></button>
+    <button id="tree-toggle" type="button" aria-label="表示の切り替え(今はリスト)" title="表示の切り替え(今はリスト)"><i id="tree-toggle-icon" class="ti ti-list" aria-hidden="true"></i><span id="tree-toggle-label">リスト</span></button>
   </div>
   <section class="panel list-panel">
     <header class="panel-header">
