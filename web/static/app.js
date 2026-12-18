@@ -33,10 +33,18 @@ for (const [key, kind] of Object.entries(KINDS)) {
   kind.filterMenu = document.getElementById(key + "-filter-menu");
   // 一覧に出す状態。アーカイブしたものは、選ぶまで隠す。
   kind.shown = new Set(kind.statuses.filter((status) => status !== "archived"));
-  kind.repos = []; // 絞り込みの選択肢にするリポジトリ
-  // 選択を外したリポジトリ。外した方を覚えるので、新しく現れたリポジトリは選択済みになる。
-  kind.hiddenRepos = new Set();
 }
+
+// リポジトリの絞り込み。要望・タスク・ツリーで共通。
+const repoFilter = {
+  repos: [], // 選択肢にするリポジトリ
+  // 選択を外したリポジトリ。外した方を覚えるので、新しく現れたリポジトリは選択済みになる。
+  hidden: new Set(),
+  checks: new Map(), // リポジトリの名前からチェックボックスを引く
+  button: document.getElementById("repo-filter"),
+  label: document.getElementById("repo-filter-label"),
+  menu: document.getElementById("repo-filter-menu"),
+};
 
 // fetch して、失敗ならサーバーの返した文言で例外にする。
 async function api(url, options) {
@@ -125,9 +133,10 @@ async function loadList(kind) {
     if (turn < kind.applied) return true;
     kind.applied = turn;
     kind.items = items;
-    updateRepoOptions(kind);
+    updateRepoOptions();
     updateFormRepoOptions();
     renderList(kind);
+    for (const other of Object.values(KINDS)) if (other !== kind && other.applied > 0) renderList(other);
     kind.error.hidden = true;
     return true;
   } catch (e) {
@@ -138,7 +147,7 @@ async function loadList(kind) {
 
 // 状態とリポジトリの両方の条件に合う項目なら true を返す。
 function isShown(kind, item) {
-  return isStatusShown(kind, item.status) && isRepoShown(kind, item.repos || []);
+  return isStatusShown(kind, item.status) && isRepoShown(item.repos || []);
 }
 
 // 一覧に出す状態なら true を返す。知らない状態は未完了とみなし、未完了の状態がすべて選ばれているときに出す。
@@ -148,14 +157,14 @@ function isStatusShown(kind, status) {
 }
 
 // 対象リポジトリのどれかが選ばれていれば true を返す。対象リポジトリが未定の項目は、選択肢がすべて選ばれているときに出す。
-function isRepoShown(kind, repos) {
-  if (repos.length > 0) return repos.some((r) => !kind.hiddenRepos.has(r));
-  return !isRepoFiltering(kind);
+function isRepoShown(repos) {
+  if (repos.length > 0) return repos.some((r) => !repoFilter.hidden.has(r));
+  return !isRepoFiltering();
 }
 
 // 選択肢のリポジトリに、選択を外したものがあれば true を返す。
-function isRepoFiltering(kind) {
-  return kind.repos.some((r) => kind.hiddenRepos.has(r));
+function isRepoFiltering() {
+  return repoFilter.repos.some((r) => repoFilter.hidden.has(r));
 }
 
 function renderList(kind) {
@@ -222,7 +231,7 @@ function renderTree() {
   const branches = new Map(); // リポジトリの名前(未定は空)から、その下の要望を引く
   for (const item of request.items) {
     if (!isShown(request, item)) continue;
-    const repos = item.repos?.length ? item.repos.filter((r) => !request.hiddenRepos.has(r)) : [""];
+    const repos = item.repos?.length ? item.repos.filter((r) => !repoFilter.hidden.has(r)) : [""];
     for (const repo of repos) {
       if (!branches.has(repo)) branches.set(repo, []);
       branches.get(repo).push(item);
@@ -317,7 +326,6 @@ function makeTreeLink(kind, item) {
 // ---- 一覧の絞り込み ----
 
 // 絞り込みのメニューを作る。プリセットは状態を選び直して閉じ、チェックボックスは開いたまま続けて選べる。
-// リポジトリの選択肢は一覧を読むたびに updateRepoOptions が入れ替える。
 // 開閉は popover に任せる。メニューの外を押すか Esc でも閉じる。
 function setupFilter(kind) {
   const presets = FILTER_PRESETS.map(({ label, has }) => {
@@ -340,12 +348,9 @@ function setupFilter(kind) {
       else kind.shown.delete(status);
     });
   });
-  kind.repoSection = makeFilterSection("対象リポジトリ");
-  kind.repoSection.hidden = true;
-  kind.repoChecks = new Map(); // リポジトリの名前からチェックボックスを引く
   const statusSection = makeFilterSection("状態");
   statusSection.append(...presets, document.createElement("hr"), ...kind.statusChecks.map((check) => check.parentElement));
-  kind.filterMenu.replaceChildren(statusSection, kind.repoSection);
+  kind.filterMenu.replaceChildren(statusSection);
   renderFilter(kind);
 }
 
@@ -379,38 +384,57 @@ function makeFilterCheck(kind, value, name, select) {
   return check;
 }
 
-// リポジトリの選択肢を、一覧の全項目の対象リポジトリに合わせる。
+// リポジトリの選択肢を、要望とタスクの全項目の対象リポジトリに合わせる。
 // メニューを開いたまま読み直してもフォーカスを失わないように、残る選択肢は動かさず、増減した分だけを足し引きする。
-function updateRepoOptions(kind) {
-  kind.repos = [...new Set(kind.items.flatMap((it) => it.repos || []))].sort((a, b) => a.localeCompare(b));
-  for (const [repo, check] of kind.repoChecks) {
-    if (kind.repos.includes(repo)) continue;
+function updateRepoOptions() {
+  const f = repoFilter;
+  const items = Object.values(KINDS).flatMap((kind) => kind.items);
+  f.repos = [...new Set(items.flatMap((it) => it.repos || []))].sort((a, b) => a.localeCompare(b));
+  for (const [repo, check] of f.checks) {
+    if (f.repos.includes(repo)) continue;
     check.parentElement.remove();
-    kind.repoChecks.delete(repo);
+    f.checks.delete(repo);
   }
-  kind.repos.forEach((repo, i) => {
-    if (kind.repoChecks.has(repo)) return;
+  f.repos.forEach((repo, i) => {
+    if (f.checks.has(repo)) return;
     const name = document.createElement("span");
     name.className = "menu-repo";
     name.textContent = repo;
-    const check = makeFilterCheck(kind, repo, name, (checked) => {
-      if (checked) kind.hiddenRepos.delete(repo);
-      else kind.hiddenRepos.add(repo);
+    const label = document.createElement("label");
+    const check = document.createElement("input");
+    check.type = "checkbox";
+    check.value = repo;
+    check.addEventListener("change", () => {
+      if (check.checked) f.hidden.delete(repo);
+      else f.hidden.add(repo);
+      renderRepoFilter();
+      for (const kind of Object.values(KINDS)) renderList(kind);
     });
-    kind.repoChecks.set(repo, check);
-    // 先頭の子は見出しなので、i 番目の選択肢は i + 1 番目の子になる。
-    kind.repoSection.insertBefore(check.parentElement, kind.repoSection.children[i + 1] ?? null);
+    label.append(check, name);
+    f.checks.set(repo, check);
+    f.menu.insertBefore(label, f.menu.children[i] ?? null);
   });
-  kind.repoSection.hidden = kind.repos.length === 0;
-  renderFilter(kind);
+  renderRepoFilter();
 }
 
-// 選んでいる状態とリポジトリをメニューとボタンに反映する。隠しているものがあるあいだは、ボタンを緑にする。
+// リポジトリの選択をメニューとボタンの文字に反映する。
+function renderRepoFilter() {
+  const f = repoFilter;
+  for (const [repo, check] of f.checks) check.checked = !f.hidden.has(repo);
+  const selected = f.repos.filter((r) => !f.hidden.has(r));
+  let text;
+  if (f.repos.length > 0 && selected.length === f.repos.length) text = "すべて";
+  else if (selected.length === 0) text = "なし";
+  else if (selected.length === 1) text = selected[0];
+  else text = `${selected[0]} +${selected.length - 1}`;
+  f.label.textContent = text;
+}
+
+// 選んでいる状態をメニューとボタンに反映する。隠しているものがあるあいだは、ボタンを緑にする。
 // アーカイブは最初から隠すので、それだけを隠しているあいだは緑にしない。
 function renderFilter(kind) {
   for (const check of kind.statusChecks) check.checked = kind.shown.has(check.value);
-  for (const [repo, check] of kind.repoChecks) check.checked = !kind.hiddenRepos.has(repo);
-  const filtering = kind.statuses.some((s) => s !== "archived" && !kind.shown.has(s)) || isRepoFiltering(kind);
+  const filtering = kind.statuses.some((s) => s !== "archived" && !kind.shown.has(s));
   kind.filterButton.classList.toggle("active", filtering);
   kind.filterButton.title = kind.noun + "の絞り込み: " + (filtering ? "有効" : "無効");
 }
