@@ -417,7 +417,7 @@ function updateRepoOptions() {
     });
     label.append(check, name);
     f.checks.set(repo, check);
-    f.menu.insertBefore(label, f.menu.children[i] ?? null);
+    f.menu.insertBefore(label, f.menu.children[i + 1] ?? null); // 先頭はボタン行
   });
   renderRepoFilter();
 }
@@ -1774,3 +1774,12 @@ loginButton.addEventListener("click", async () => {
 window.addEventListener("hashchange", route);
 Object.values(KINDS).forEach(setupFilter);
 checkLogin();
+
+// リポジトリフィルタの「すべて」「クリア」。メニューは閉じない。
+function setAllRepos(selected) {
+  repoFilter.hidden = selected ? new Set() : new Set(repoFilter.repos);
+  renderRepoFilter();
+  for (const kind of Object.values(KINDS)) renderList(kind);
+}
+document.getElementById("repo-filter-all").addEventListener("click", () => setAllRepos(true));
+document.getElementById("repo-filter-clear").addEventListener("click", () => setAllRepos(false));

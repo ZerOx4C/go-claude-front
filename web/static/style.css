@@ -59,6 +59,8 @@ input, textarea { padding: 0.4rem 0.5rem; width: 100%; box-sizing: border-box; }
 .menu-heading { padding: 0.2rem 0.5rem; font-size: 0.75em; color: #666; }
 /* 長いリポジトリ名は折り返す。 */
 .menu-repo { min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.menu-actions { display: flex; gap: 0.3rem; margin-bottom: 0.3rem; padding-bottom: 0.3rem; border-bottom: 1px solid #ddd; }
+.menu-actions button { justify-content: center; }
 
 /* 使用量の円メーターと、そのポップアップ。色は使用割合で決める。 */
 .usage-button, .usage-limit { --usage-color: #2f7bd9; --usage-rest: #e3edfc; }
