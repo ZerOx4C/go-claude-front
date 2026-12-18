@@ -272,10 +272,13 @@ function renderTree() {
     const list = document.createElement("ul");
     list.append(...requests);
     const toggle = makeFoldButton(repo, list);
+    const repoIcon = document.createElement("i");
+    repoIcon.className = "ti ti-database";
+    repoIcon.setAttribute("aria-hidden", "true");
     const name = document.createElement("span");
     name.className = "doc-title";
     name.textContent = repo || "未定";
-    toggle.append(name);
+    toggle.append(repoIcon, name);
     li.append(toggle, list);
     return li;
   }));
