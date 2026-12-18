@@ -5,3 +5,6 @@
 /config.yaml
 # gen_setup.bat が作る。リポジトリの絶対パスが入る
 /setup.bat
+# make build が assets/icon.png から作る
+/cmd/server/*.syso
+/web/static/favicon.png

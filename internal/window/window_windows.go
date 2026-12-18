@@ -15,10 +15,14 @@ const Supported = true
 
 var (
 	user32               = windows.NewLazySystemDLL("user32.dll")
+	getModuleHandle      = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW")
 	callWindowProc       = user32.NewProc("CallWindowProcW")
 	findWindow           = user32.NewProc("FindWindowExW")
 	getDpiForSystem      = user32.NewProc("GetDpiForSystem")
+	getSystemMetrics     = user32.NewProc("GetSystemMetrics")
 	isIconic             = user32.NewProc("IsIconic")
+	loadImage            = user32.NewProc("LoadImageW")
+	sendMessage          = user32.NewProc("SendMessageW")
 	setDpiAwareness      = user32.NewProc("SetProcessDpiAwarenessContext")
 	setForegroundWindow  = user32.NewProc("SetForegroundWindow")
 	setWindowLongPtr     = user32.NewProc("SetWindowLongPtrW")
@@ -36,6 +40,15 @@ const (
 	swRestore    = 9
 	swpNoZOrder  = 0x0004
 	swpNoActive  = 0x0010
+	wmSetIcon    = 0x0080
+	iconSmall    = 0
+	imageIcon    = 1
+	lrShared     = 0x8000
+	smCxSmIcon   = 49
+	smCySmIcon   = 50
+
+	// iconID は exe に埋め込んだアイコンのID。Makefile の go-winres が、このIDで埋め込む。
+	iconID = 1
 
 	width, height       = 1200, 860
 	minWidth, minHeight = 480, 400
@@ -59,13 +72,14 @@ func Run(ctx context.Context, o Options) error {
 		DataPath:  o.DataPath,
 		AutoFocus: true,
 		WindowOptions: webview2.WindowOptions{
-			Title: o.Title, Width: uint(scale(width)), Height: uint(scale(height)), Center: true,
+			Title: o.Title, Width: uint(scale(width)), Height: uint(scale(height)), Center: true, IconId: iconID,
 		},
 	})
 	if w == nil {
 		return errWebViewNotStarted
 	}
 	w.SetSize(scale(minWidth), scale(minHeight), webview2.HintMin)
+	setSmallIcon(uintptr(w.Window()))
 
 	// go-webview2 は閉じる前に尋ねる手段も、拡大率の違う画面へ移ったときの処理も持たないので、
 	// ウィンドウへの通知を先に受け取って自分で扱う。
@@ -99,6 +113,17 @@ func Run(ctx context.Context, o Options) error {
 	w.Navigate(o.URL)
 	w.Run()
 	return nil
+}
+
+// setSmallIcon は、タイトルバーに出す小さいアイコンを、その大きさの絵で付け直す。
+// go-webview2 は大きいアイコンを縮めて使うので、そのままだと絵がつぶれる。
+func setSmallIcon(hwnd uintptr) {
+	cx, _, _ := getSystemMetrics.Call(smCxSmIcon)
+	cy, _, _ := getSystemMetrics.Call(smCySmIcon)
+	hinst, _, _ := getModuleHandle.Call(0)
+	if icon, _, _ := loadImage.Call(hinst, iconID, imageIcon, cx, cy, lrShared); icon != 0 {
+		sendMessage.Call(hwnd, wmSetIcon, iconSmall, icon)
+	}
 }
 
 func confirm(hwnd uintptr, title, text string) bool {

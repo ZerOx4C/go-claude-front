@@ -6,6 +6,7 @@
 - 保存: 1件1ファイルのMarkdown文書。DBは使わない(理由は [architecture.md](architecture.md) の「文書の保存」)
 - フロントエンド: 素のHTML/CSS/JavaScript(フレームワーク・ビルドツールなし)。アイコンはtabler-iconsのwebfontを `web/static/vendor` に置く
 - ウィンドウ: WebView2(`go-webview2`)。Windowsだけで使い、ほかのOSではブラウザから使う
+- アプリのアイコン: `assets/icon.png` だけを置く。`make build`・`make build-dev` が、exeに埋め込むリソース(`go-winres`)と画面のfaviconを作る。`go build` だけではアイコンが付かない
 - Claude: `claude` コマンドを非対話で起動する
 
 ## 方針
