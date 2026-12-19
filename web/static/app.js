@@ -392,7 +392,7 @@ function makeRepoAction(repo) {
   button.className = "row-action-button";
   button.title = button.ariaLabel = repo + " の要望を追加";
   const icon = document.createElement("i");
-  icon.className = "ti ti-plus";
+  icon.className = "ti ti-flag-plus";
   icon.setAttribute("aria-hidden", "true");
   button.append(icon);
   button.addEventListener("click", () => {
