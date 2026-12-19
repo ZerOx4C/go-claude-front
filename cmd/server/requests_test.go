@@ -37,7 +37,7 @@ func newTestServer(t *testing.T, limit int64) *testServer {
 		return err
 	}}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/requests/{id}", getHandler(s.store, plainView))
+	mux.HandleFunc("GET /api/requests/{id}", getHandler(s.store, requestView("")))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(s.store))
 	mux.HandleFunc("POST /api/requests", api.add)
 	mux.HandleFunc("PUT /api/requests/{id}", api.update)

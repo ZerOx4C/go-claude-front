@@ -635,6 +635,14 @@ class RevisionEditor {
 
 // ---- 詳細 ----
 
+// トークンのメーターに出す処理の名前と色。どれでもない処理は、記録の名前のまま "" の色で出す。
+const TOKEN_LABELS = { naming: "命名", tasking: "タスク化", implement: "実装", verify: "検証" };
+const TOKEN_COLORS = { naming: "#9c6ade", tasking: "#2a6fdb", implement: "#2e9e5b", verify: "#e08a1e", "": "#888" };
+
+function tokenText(u) {
+  return `${TOKEN_LABELS[u.label] ?? u.label} (${u.tokens.toLocaleString("ja-JP")}トークン)`;
+}
+
 // 詳細のページ。要望とタスクで共用する。
 class DetailView {
   constructor(kind, page) {
@@ -649,6 +657,7 @@ class DetailView {
     const $ = (cls) => root.querySelector("." + cls);
     this.el = {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
+      meter: $("token-meter"), tip: $("token-tip"),
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
       failure: $("detail-failure"), start: $("detail-start"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
@@ -658,6 +667,8 @@ class DetailView {
       attachments: $("detail-attachments"), attachmentList: $("attachment-list"),
       answerActions: $("answer-actions"), answerButton: $("answer-button"),
     };
+    this.el.meter.addEventListener("mousemove", (e) => this.pointMeter(e));
+    this.el.meter.addEventListener("mouseleave", () => (this.el.tip.hidden = true));
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
     this.el.del.addEventListener("click", () => this.remove());
     this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
@@ -712,6 +723,8 @@ class DetailView {
     const el = this.el;
     setHeading(el.title, this.kind, this.kind.noun + "を開けませんでした");
     el.status.hidden = true;
+    el.meter.hidden = true;
+    el.tip.hidden = true;
     for (const e of [el.created, el.body]) e.textContent = "";
     el.body.hidden = true;
     el.attachments.hidden = true;
@@ -745,6 +758,7 @@ class DetailView {
     el.body.hidden = false;
     applyStatus(el.status, d.status);
     el.created.textContent = d.created ? "作成 " + d.created : "";
+    this.renderMeter();
     // タスクの本文は、サーバーが Markdown から作った安全な HTML で出す。要望の本文は書かれたまま見せる。
     const formatted = this.kind === KINDS.task && d.bodyHtml !== undefined;
     el.body.classList.toggle("markdown", formatted);
@@ -771,6 +785,41 @@ class DetailView {
     // 中断のタスクは、一時停止モードでも続きから再開できる。
     el.resume.hidden = !interrupted;
     el.archive.hidden = d.status !== "done";
+  }
+
+  // 日付の下に、その文書のための Claude の呼び出しで使ったトークンの比率を、処理ごとに色分けした横棒で出す。
+  renderMeter() {
+    const el = this.el;
+    const usage = (this.detail.usage || []).filter((u) => u.tokens > 0);
+    const total = usage.reduce((sum, u) => sum + u.tokens, 0);
+    el.meter.hidden = total === 0;
+    el.tip.hidden = true;
+    el.meter.replaceChildren(...usage.map((u) => {
+      const seg = document.createElement("span");
+      seg.className = "token-segment";
+      seg.style.flexGrow = String(u.tokens);
+      seg.style.background = TOKEN_COLORS[u.label] ?? TOKEN_COLORS[""];
+      seg.dataset.tip = tokenText(u);
+      return seg;
+    }));
+    el.meter.setAttribute("aria-label", "トークン: " + usage.map(tokenText).join("、"));
+  }
+
+  // メーターの上のカーソルの近くに、指している区間の処理とトークン数を出す。
+  pointMeter(e) {
+    const tip = this.el.tip;
+    const seg = e.target.closest(".token-segment");
+    if (!seg) {
+      tip.hidden = true;
+      return;
+    }
+    tip.textContent = seg.dataset.tip;
+    tip.hidden = false;
+    const gap = 12;
+    const x = Math.min(e.clientX + gap, document.documentElement.clientWidth - tip.offsetWidth - 4);
+    const y = e.clientY + gap + tip.offsetHeight > document.documentElement.clientHeight ? e.clientY - gap - tip.offsetHeight : e.clientY + gap;
+    tip.style.left = Math.max(4, x) + "px";
+    tip.style.top = y + "px";
   }
 
   // 状態の下に、関係する文書へのリンクと対象リポジトリの名前を見出しごとに並べる。

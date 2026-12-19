@@ -114,7 +114,7 @@ func TestRun(t *testing.T) {
 		t.Errorf("args = %q", out.Args)
 	}
 	r := req()
-	r.Write, r.Tools, r.AddDirs = true, []string{"Bash"}, []string{"shots", "files"}
+	r.Write, r.Tools, r.AddDirs, r.Doc = true, []string{"Bash"}, []string{"shots", "files"}, "20261219-000000-doc"
 	if _, err := c.Run(context.Background(), r, &out); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,8 @@ func TestRun(t *testing.T) {
 	}
 	data, _ := os.ReadFile(logPath)
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 || !strings.Contains(lines[0], `"label":"test"`) || !strings.Contains(lines[0], `"cache_read_input_tokens":3`) || !strings.Contains(lines[2], `"resumed":true`) {
+	if len(lines) != 3 || !strings.Contains(lines[0], `"label":"test"`) || !strings.Contains(lines[0], `"cache_read_input_tokens":3`) || !strings.Contains(lines[2], `"resumed":true`) ||
+		strings.Contains(lines[0], `"doc"`) || !strings.Contains(lines[1], `"doc":"20261219-000000-doc"`) {
 		t.Fatalf("log = %s", data)
 	}
 }

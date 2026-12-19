@@ -28,6 +28,8 @@ import (
 type Request struct {
 	// Label は使用量の記録に残す、処理の名前(例: naming)。
 	Label string
+	// Doc は、どの要望かタスクのための呼び出しかを示す文書の ID。使用量の記録に残す。空なら残さない。
+	Doc string
 	// Model はモデルの名前か別名(例: haiku)。
 	Model string
 	// System はシステムプロンプト。既定の長いものを使わせないために必ず指定する。
@@ -286,6 +288,7 @@ func (c *Client) record(start time.Time, req Request, res Result, runErr error) 
 	entry := struct {
 		Time    string `json:"time"`
 		Label   string `json:"label"`
+		Doc     string `json:"doc,omitempty"`
 		Model   string `json:"model"`
 		Session string `json:"session,omitempty"`
 		Resumed bool   `json:"resumed,omitempty"`
@@ -294,7 +297,7 @@ func (c *Client) record(start time.Time, req Request, res Result, runErr error) 
 		DurationMS     int64   `json:"duration_ms"`
 		Error          string  `json:"error,omitempty"`
 	}{
-		Time: start.Format(time.RFC3339), Label: req.Label, Model: req.Model, Session: res.SessionID, Resumed: req.Resume != "",
+		Time: start.Format(time.RFC3339), Label: req.Label, Doc: req.Doc, Model: req.Model, Session: res.SessionID, Resumed: req.Resume != "",
 		Usage: res.Usage, SessionCostUSD: res.SessionCostUSD, DurationMS: res.Duration.Milliseconds(),
 	}
 	if runErr != nil {

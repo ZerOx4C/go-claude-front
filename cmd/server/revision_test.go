@@ -19,11 +19,11 @@ func TestRevisionAPI(t *testing.T) {
 	reqs, tasks := docs.NewStore(filepath.Join(dir, "requests")), docs.NewStore(filepath.Join(dir, "tasks"))
 	runner := pipeline.NewRunner(context.Background(), reqs, tasks, pipeline.DummyPlanner{}, pipeline.DummyWorker{})
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqs, plainView))
-	mux.HandleFunc("GET /api/tasks/{id}", getHandler(tasks, taskView(reqs)))
-	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(tasks, taskView(reqs), runner.SaveRevision))
-	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqs, plainView, runner.ReviseRequest))
-	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqs, plainView, runner.Approve))
+	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqs, requestView("")))
+	mux.HandleFunc("GET /api/tasks/{id}", getHandler(tasks, taskView(reqs, "")))
+	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(tasks, taskView(reqs, ""), runner.SaveRevision))
+	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqs, requestView(""), runner.ReviseRequest))
+	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqs, requestView(""), runner.Approve))
 	type detail struct {
 		docs.Detail
 		Revision string `json:"revision"`

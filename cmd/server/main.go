@@ -235,29 +235,30 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	monitor := limits.New(limits.DefaultCredentials(), limits.DefaultURL, limits.DefaultInterval)
 	go monitor.Run(work)
 
-	viewTask := taskView(reqStore)
+	viewTask := taskView(reqStore, cfg.Data.UsageLog)
+	viewRequest := requestView(cfg.Data.UsageLog)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
-	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, plainView))
+	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, viewRequest))
 	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
 	requests := requestAPI{store: reqStore, namer: namer, start: runner.StartRequest, maxUpload: maxUpload}
 	mux.HandleFunc("POST /api/requests", requests.add)
 	mux.HandleFunc("PUT /api/requests/{id}", requests.update)
 	mux.HandleFunc("GET /api/requests/{id}/attachments/{attachment}", requests.attachment)
 	// 質問中の要望・タスクへの回答。すべての質問に答えると、タスク化・作業が再開する。
-	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, plainView, runner.AnswerRequest))
+	mux.HandleFunc("POST /api/requests/{id}/answers", answerHandler(reqStore, viewRequest, runner.AnswerRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, viewTask, runner.AnswerTask))
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
-	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, plainView, runner.StartRequest))
+	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, viewRequest, runner.StartRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.RetryTask))
 	// 中断したタスクの作業を続きから進める。一時停止モードでも始める。
 	mux.HandleFunc("POST /api/tasks/{id}/resume", startHandler(taskStore, viewTask, runner.ResumeTask))
 	// 承認待ちの要望を承認するか、配下のタスクに保存した修正指示の反映を始める。
-	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, plainView, runner.Approve))
-	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqStore, plainView, runner.ReviseRequest))
+	mux.HandleFunc("POST /api/requests/{id}/approve", startHandler(reqStore, viewRequest, runner.Approve))
+	mux.HandleFunc("POST /api/requests/{id}/revise", startHandler(reqStore, viewRequest, runner.ReviseRequest))
 	mux.HandleFunc("PUT /api/tasks/{id}/revision", revisionHandler(taskStore, viewTask, runner.SaveRevision))
 	// 完了の要望・タスクをアーカイブする。関係する完了の文書も一緒にアーカイブできる。
-	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqStore, plainView, runner.ArchiveRequest))
+	mux.HandleFunc("POST /api/requests/{id}/archive", archiveHandler(reqStore, viewRequest, runner.ArchiveRequest))
 	mux.HandleFunc("POST /api/tasks/{id}/archive", archiveHandler(taskStore, viewTask, runner.ArchiveTask))
 	// タスクを始めるかどうかのモード。{"playing": true} なら再生モード、false なら一時停止モード。
 	// 再生モードでは、依存先がすべて完了したタスクから作業を始める。起動したときは一時停止モード。
@@ -363,18 +364,38 @@ func listHandler(s *docs.Store) http.HandlerFunc {
 // view は文書の詳細を、応答の JSON にする値に変える。
 type view func(docs.Detail) any
 
-// plainView は文書をそのまま返す。
-func plainView(d docs.Detail) any { return d }
+// requestView は要望に、使用量の記録 usageLog から集めた、処理ごとのトークンの合計を添える view を返す。
+func requestView(usageLog string) view {
+	return func(d docs.Detail) any {
+		return struct {
+			docs.Detail
+			Usage []claude.LabelTokens `json:"usage,omitempty"`
+		}{Detail: d, Usage: tokensOf(usageLog, d.ID)}
+	}
+}
 
-// taskView はタスクに、本文の Markdown を整形した HTML と、reqs の要望に保存した未反映の修正指示を添える view を返す。
+// tokensOf は文書 id のための Claude の呼び出しで使ったトークンを、処理ごとに合計して返す。
+// 記録を読めなければログに残し、無いものとして扱う。
+func tokensOf(usageLog, id string) []claude.LabelTokens {
+	t, err := claude.TokensByLabel(usageLog, id)
+	if err != nil {
+		log.Printf("usage of %s: %v", id, err)
+		return nil
+	}
+	return t
+}
+
+// taskView はタスクに、本文の Markdown を整形した HTML と、reqs の要望に保存した未反映の修正指示と、
+// 使用量の記録 usageLog から集めた処理ごとのトークンの合計を添える view を返す。
 // 本文を整形できなければ HTML は添えず、画面は本文を書かれたまま出す。
-func taskView(reqs *docs.Store) view {
+func taskView(reqs *docs.Store, usageLog string) view {
 	return func(d docs.Detail) any {
 		out := struct {
 			docs.Detail
-			BodyHTML *string `json:"bodyHtml,omitempty"`
-			Revision string  `json:"revision,omitempty"`
-		}{Detail: d, Revision: pendingRevision(reqs, d.Item)}
+			BodyHTML *string              `json:"bodyHtml,omitempty"`
+			Revision string               `json:"revision,omitempty"`
+			Usage    []claude.LabelTokens `json:"usage,omitempty"`
+		}{Detail: d, Revision: pendingRevision(reqs, d.Item), Usage: tokensOf(usageLog, d.ID)}
 		html, err := markdown.ToHTML(d.Body)
 		if err != nil {
 			log.Printf("render %s: %v", d.ID, err)

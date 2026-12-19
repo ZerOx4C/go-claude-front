@@ -157,7 +157,7 @@ func (p Planner) Plan(ctx context.Context, in pipeline.Input) (pipeline.Plan, er
 
 	files := in.Request.Attachments
 	req := claude.Request{
-		Label: "tasking", Model: p.Model, System: attach.System(system, attachRules, files), Schema: sc, Dir: dir,
+		Label: "tasking", Doc: in.Request.ID, Model: p.Model, System: attach.System(system, attachRules, files), Schema: sc, Dir: dir,
 		Tools: []string{"Read", "Grep", "Glob"}, AddDirs: attach.Dirs(files), Keep: true,
 		Resume: in.Request.Session, Prompt: prompt(in, repos),
 	}

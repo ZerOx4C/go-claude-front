@@ -189,6 +189,11 @@ h2.viewer-title { display: block; }
 .confirm-dialog .actions { flex-wrap: wrap; }
 
 .detail-meta { margin: 0; color: #555; font-size: 0.9em; display: flex; align-items: center; gap: 0.5rem; }
+/* 処理ごとのトークンの比率。幅いっぱいの横棒を、処理ごとの区間に分ける。 */
+.token-meter { display: flex; height: 0.6em; border-radius: 3px; overflow: hidden; background: #eee; }
+.token-segment { flex-basis: 0; min-width: 2px; }
+.token-segment + .token-segment { border-left: 1px solid #fff; }
+.token-tip { position: fixed; z-index: 10; padding: 0.2rem 0.5rem; border: 1px solid #999; border-radius: 4px; background: #fff; box-shadow: 0 2px 6px rgb(0 0 0 / 0.2); font-size: 0.85em; white-space: nowrap; pointer-events: none; }
 /* 要望の本文は書かれたまま見せる。タスクの本文は Markdown を整形し、.markdown を付けて見せる。 */
 .detail-body { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; padding: 0.75rem; border: 1px solid #ddd; border-radius: 6px; background: #fafafa; }
 /* 要望とタスクを繋ぐリンク。見出しの右に、リンクを左揃えで縦に並べる。見出しが何行あっても、リンクの左端をそろえる。 */

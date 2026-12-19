@@ -311,7 +311,7 @@ func (j *job) implement(ctx context.Context) ([]docs.Question, bool, error) {
 		return nil, false, err
 	}
 	req := claude.Request{
-		Label: "implement", Model: model, System: attach.System(implementSystem, implementAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir,
+		Label: "implement", Doc: j.task.ID, Model: model, System: attach.System(implementSystem, implementAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir,
 		Tools: []string{"Read", "Edit", "Write", "Grep", "Glob", "Bash"}, Write: true, Keep: true,
 		AddDirs: attach.Dirs(j.files), Resume: j.session,
 	}
@@ -414,7 +414,7 @@ func (j *job) verify(ctx context.Context, commit string) (verifyAnswer, error) {
 	ask.WriteAnswers(&b, j.task.Questions)
 	var out verifyAnswer
 	_, err = j.runner.Run(ctx, claude.Request{
-		Label: "verify", Model: j.models.Verify, System: attach.System(verifySystem, verifyAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
+		Label: "verify", Doc: j.task.ID, Model: j.models.Verify, System: attach.System(verifySystem, verifyAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
 		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true, AddDirs: append([]string{shots}, attach.Dirs(j.files)...),
 	}, &out)
 	if err != nil {
