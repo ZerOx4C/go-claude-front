@@ -1194,7 +1194,8 @@ class DetailView {
     // 要望を消すとタスクも消える。承認待ちのほか、修正指示のあとの質問中にもタスクがある。
     const hasTasks = this.kind === KINDS.request && (d.status === "review" || KINDS.task.items.some((t) => t.request === d.id));
     const tasks = hasTasks ? "この要望のタスクもすべて削除されます。" : "";
-    if (!confirm(`${this.kind.noun}「${d.title}」を${verb}します。${tasks}元に戻せません。よろしいですか？`)) return;
+    const message = `${this.kind.noun}「${d.title}」を${verb}します。${tasks}元に戻せません。よろしいですか？`;
+    if (discarding ? !(await askDiscard(message)) : !confirm(message)) return;
     button.disabled = true;
     try {
       await api(docURL(this.kind, d.id), { method: "DELETE" });
@@ -1276,6 +1277,21 @@ function askArchive(related) {
   archiveDialog.showModal();
   return new Promise((resolve) => {
     archiveDialog.addEventListener("close", () => resolve(archiveDialog.returnValue), { once: true });
+  });
+}
+
+// ---- 破棄の確認 ----
+
+const discardDialog = document.getElementById("discard-dialog");
+
+// 破棄してよいかを尋ねる。破棄するなら true、やめるなら false。
+function askDiscard(message) {
+  document.getElementById("discard-message").textContent = message;
+  // Esc などで閉じたときは returnValue が変わらないので、開く前に空にする。
+  discardDialog.returnValue = "";
+  discardDialog.showModal();
+  return new Promise((resolve) => {
+    discardDialog.addEventListener("close", () => resolve(discardDialog.returnValue === "discard"), { once: true });
   });
 }
 
