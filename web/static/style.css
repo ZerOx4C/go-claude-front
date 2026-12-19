@@ -189,7 +189,7 @@ h2.viewer-title { display: block; }
 .confirm-dialog .actions { flex-wrap: wrap; }
 
 .detail-meta { margin: 0; color: #555; font-size: 0.9em; display: flex; align-items: center; gap: 0.5rem; }
-/* 処理ごとのトークンの比率。幅いっぱいの横棒を、処理ごとの区間に分ける。 */
+/* 処理ごとの費用の比率。幅いっぱいの横棒を、処理ごとの区間に分ける。 */
 .token-meter { display: flex; height: 0.6em; border-radius: 3px; overflow: hidden; background: #eee; }
 .token-segment { flex-basis: 0; min-width: 2px; }
 .token-segment + .token-segment { border-left: 1px solid #fff; }

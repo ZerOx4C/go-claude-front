@@ -364,20 +364,20 @@ func listHandler(s *docs.Store) http.HandlerFunc {
 // view は文書の詳細を、応答の JSON にする値に変える。
 type view func(docs.Detail) any
 
-// requestView は要望に、使用量の記録 usageLog から集めた、処理ごとのトークンの合計を添える view を返す。
+// requestView は要望に、使用量の記録 usageLog から集めた、処理ごとのトークンと費用の合計を添える view を返す。
 func requestView(usageLog string) view {
 	return func(d docs.Detail) any {
 		return struct {
 			docs.Detail
-			Usage []claude.LabelTokens `json:"usage,omitempty"`
-		}{Detail: d, Usage: tokensOf(usageLog, d.ID)}
+			Usage []claude.LabelUsage `json:"usage,omitempty"`
+		}{Detail: d, Usage: usageOf(usageLog, d.ID)}
 	}
 }
 
-// tokensOf は文書 id のための Claude の呼び出しで使ったトークンを、処理ごとに合計して返す。
+// usageOf は文書 id のための Claude の呼び出しで使ったトークンと費用を、処理ごとに合計して返す。
 // 記録を読めなければログに残し、無いものとして扱う。
-func tokensOf(usageLog, id string) []claude.LabelTokens {
-	t, err := claude.TokensByLabel(usageLog, id)
+func usageOf(usageLog, id string) []claude.LabelUsage {
+	t, err := claude.UsageByLabel(usageLog, id)
 	if err != nil {
 		log.Printf("usage of %s: %v", id, err)
 		return nil
@@ -386,16 +386,16 @@ func tokensOf(usageLog, id string) []claude.LabelTokens {
 }
 
 // taskView はタスクに、本文の Markdown を整形した HTML と、reqs の要望に保存した未反映の修正指示と、
-// 使用量の記録 usageLog から集めた処理ごとのトークンの合計を添える view を返す。
+// 使用量の記録 usageLog から集めた処理ごとのトークンと費用の合計を添える view を返す。
 // 本文を整形できなければ HTML は添えず、画面は本文を書かれたまま出す。
 func taskView(reqs *docs.Store, usageLog string) view {
 	return func(d docs.Detail) any {
 		out := struct {
 			docs.Detail
-			BodyHTML *string              `json:"bodyHtml,omitempty"`
-			Revision string               `json:"revision,omitempty"`
-			Usage    []claude.LabelTokens `json:"usage,omitempty"`
-		}{Detail: d, Revision: pendingRevision(reqs, d.Item), Usage: tokensOf(usageLog, d.ID)}
+			BodyHTML *string             `json:"bodyHtml,omitempty"`
+			Revision string              `json:"revision,omitempty"`
+			Usage    []claude.LabelUsage `json:"usage,omitempty"`
+		}{Detail: d, Revision: pendingRevision(reqs, d.Item), Usage: usageOf(usageLog, d.ID)}
 		html, err := markdown.ToHTML(d.Body)
 		if err != nil {
 			log.Printf("render %s: %v", d.ID, err)

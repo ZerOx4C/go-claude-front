@@ -636,12 +636,12 @@ class RevisionEditor {
 
 // ---- 詳細 ----
 
-// トークンのメーターに出す処理の名前と色。どれでもない処理は、記録の名前のまま "" の色で出す。
+// 費用のメーターに出す処理の名前と色。どれでもない処理は、記録の名前のまま "" の色で出す。
 const TOKEN_LABELS = { naming: "命名", tasking: "タスク化", implement: "実装", verify: "検証" };
 const TOKEN_COLORS = { naming: "#9c6ade", tasking: "#2a6fdb", implement: "#2e9e5b", verify: "#e08a1e", "": "#888" };
 
-function tokenText(u) {
-  return `${TOKEN_LABELS[u.label] ?? u.label} (${u.tokens.toLocaleString("ja-JP")}トークン)`;
+function usageText(u) {
+  return `${TOKEN_LABELS[u.label] ?? u.label} $${(u.cost ?? 0).toFixed(2)} (${u.tokens.toLocaleString("ja-JP")}トークン)`;
 }
 
 // 詳細のページ。要望とタスクで共用する。
@@ -789,25 +789,25 @@ class DetailView {
     el.archive.hidden = d.status !== "done";
   }
 
-  // 日付の下に、その文書のための Claude の呼び出しで使ったトークンの比率を、処理ごとに色分けした横棒で出す。
+  // 日付の下に、その文書のための Claude の呼び出しの費用の比率を、処理ごとに色分けした横棒で出す。
   renderMeter() {
     const el = this.el;
-    const usage = (this.detail.usage || []).filter((u) => u.tokens > 0);
-    const total = usage.reduce((sum, u) => sum + u.tokens, 0);
+    const usage = (this.detail.usage || []).filter((u) => u.cost > 0);
+    const total = usage.reduce((sum, u) => sum + u.cost, 0);
     el.meter.hidden = total === 0;
     el.tip.hidden = true;
     el.meter.replaceChildren(...usage.map((u) => {
       const seg = document.createElement("span");
       seg.className = "token-segment";
-      seg.style.flexGrow = String(u.tokens);
+      seg.style.flexGrow = String(u.cost);
       seg.style.background = TOKEN_COLORS[u.label] ?? TOKEN_COLORS[""];
-      seg.dataset.tip = tokenText(u);
+      seg.dataset.tip = usageText(u);
       return seg;
     }));
-    el.meter.setAttribute("aria-label", "トークン: " + usage.map(tokenText).join("、"));
+    el.meter.setAttribute("aria-label", "費用: " + usage.map(usageText).join("、"));
   }
 
-  // メーターの上のカーソルの近くに、指している区間の処理とトークン数を出す。
+  // メーターの上のカーソルの近くに、指している区間の処理と費用とトークン数を出す。
   pointMeter(e) {
     const tip = this.el.tip;
     const seg = e.target.closest(".token-segment");
