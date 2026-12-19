@@ -17,7 +17,7 @@ func TestStartTaskAPI(t *testing.T) {
 	reqs, tasks := docs.NewStore(filepath.Join(dir, "requests")), docs.NewStore(filepath.Join(dir, "tasks"))
 	runner := pipeline.NewRunner(context.Background(), reqs, tasks, pipeline.DummyPlanner{}, pipeline.DummyWorker{})
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(tasks, taskView(reqs), runner.StartTaskManually))
+	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(tasks, taskView(reqs, ""), runner.StartTaskManually))
 	post := func(id string) int {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/tasks/"+id+"/start", nil))
