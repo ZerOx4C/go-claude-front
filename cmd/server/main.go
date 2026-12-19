@@ -274,6 +274,10 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 		runner.SetPlaying(in.Playing)
 		writeJSON(w, http.StatusOK, runnerState{Playing: runner.Playing()})
 	})
+	// 画面の表示モードと絞り込み。ウィンドウはポートが起動のたびに変わり、ブラウザの保存領域では引き継げないので、データフォルダに置く。
+	uiState := &uiStateAPI{path: cfg.Data.UIState}
+	mux.HandleFunc("GET /api/ui-state", uiState.get)
+	mux.HandleFunc("PUT /api/ui-state", uiState.put)
 	// タスクは見るのと、承認待ち・未着手・失敗のものを消すのだけ。編集はできない。
 	mux.HandleFunc("GET /api/tasks", listHandler(taskStore))
 	mux.HandleFunc("GET /api/tasks/{id}", getHandler(taskStore, viewTask))

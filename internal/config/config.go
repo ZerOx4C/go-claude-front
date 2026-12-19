@@ -47,6 +47,8 @@ type Data struct {
 	Lock string
 	// UsageLog は Claude の使用量を追記するファイル。
 	UsageLog string
+	// UIState は画面の表示モードと絞り込みを、次に起動したときへ引き継ぐファイル。
+	UIState string
 }
 
 // dataIn は、データフォルダを dir にしたときの置き場所を返す。
@@ -61,6 +63,7 @@ func dataIn(dir string) Data {
 		Log:         filepath.Join(dir, "go-claude-front.log"),
 		Lock:        filepath.Join(dir, "go-claude-front.lock"),
 		UsageLog:    filepath.Join(dir, "claude-usage.jsonl"),
+		UIState:     filepath.Join(dir, "ui-state.json"),
 	}
 }
 

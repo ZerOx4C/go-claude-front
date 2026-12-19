@@ -53,6 +53,49 @@ async function api(url, options) {
   return res.status === 204 ? null : res.json();
 }
 
+// ---- 画面の状態の引き継ぎ ----
+
+// 表示モード・枝の開閉・絞り込みをサーバーに保存し、次に起動したときに戻す。
+// ウィンドウはポートが起動のたびに変わるので、ブラウザの保存領域ではなくサーバーのデータフォルダに置く。
+const UI_STATE_URL = "/api/ui-state";
+
+// 今の状態を保存する。続けて変えたときは最後の1回だけ送る。保存できなくても操作は続けられるので、ログに残すだけにする。
+let saveTimer = 0;
+function saveUIState() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    const state = {
+      treeMode,
+      collapsed: [...collapsed],
+      shown: Object.fromEntries(Object.entries(KINDS).map(([key, kind]) => [key, [...kind.shown]])),
+      hiddenRepos: [...repoFilter.hidden],
+    };
+    api(UI_STATE_URL, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(state) })
+      .catch((e) => console.error("画面の状態を保存できませんでした:", e));
+  }, 300);
+}
+
+// 保存した状態を読んで戻す。読めないか形が違う項目は既定値のままにする。
+async function loadUIState() {
+  let state;
+  try {
+    state = await api(UI_STATE_URL);
+  } catch (e) {
+    console.error("画面の状態を読み込めませんでした:", e);
+    return;
+  }
+  if (!state || typeof state !== "object") return;
+  const isStrings = (v) => Array.isArray(v) && v.every((s) => typeof s === "string");
+  for (const [key, kind] of Object.entries(KINDS)) {
+    const shown = state.shown?.[key];
+    // 知らない状態名が入っていれば、その種類は既定値にする。
+    if (isStrings(shown) && shown.every((s) => kind.statuses.includes(s))) kind.shown = new Set(shown);
+  }
+  if (isStrings(state.hiddenRepos)) repoFilter.hidden = new Set(state.hiddenRepos);
+  if (isStrings(state.collapsed)) for (const key of state.collapsed) collapsed.add(key);
+  if (state.treeMode === true) setTreeMode(true);
+}
+
 // 編集できる状態なら true を返す。
 function isEditable(status) {
   return status === "open" || status === "failed";
@@ -224,7 +267,10 @@ function setTreeMode(on) {
   treePanel.hidden = !on;
 }
 
-treeToggle.addEventListener("click", () => setTreeMode(!treeMode));
+treeToggle.addEventListener("click", () => {
+  setTreeMode(!treeMode);
+  saveUIState();
+});
 
 // リポジトリ、要望、タスクの順の階層を描く。
 // 要望の行は要望の絞り込み、タスクの行はタスクの絞り込みに従う。隠した要望のタスクは、置く場所が無いので出さない。
@@ -311,6 +357,7 @@ function makeFoldButton(key, list) {
   button.addEventListener("click", () => {
     if (!collapsed.delete(key)) collapsed.add(key);
     apply();
+    saveUIState();
   });
   apply();
   return button;
@@ -420,6 +467,7 @@ function setupFilter(kind) {
       kind.shown = new Set(kind.statuses.filter(has));
       renderFilter(kind);
       renderList(kind);
+      saveUIState();
       kind.filterMenu.hidePopover();
     });
     return button;
@@ -463,6 +511,7 @@ function makeFilterCheck(kind, value, name, select) {
     select(check.checked);
     renderFilter(kind);
     renderList(kind);
+    saveUIState();
   });
   label.append(check, name);
   return check;
@@ -493,6 +542,7 @@ function updateRepoOptions() {
       else f.hidden.add(repo);
       renderRepoFilter();
       for (const kind of Object.values(KINDS)) renderList(kind);
+      saveUIState();
     });
     label.append(check, name);
     f.checks.set(repo, check);
@@ -1939,13 +1989,18 @@ loginButton.addEventListener("click", async () => {
 
 window.addEventListener("hashchange", route);
 Object.values(KINDS).forEach(setupFilter);
-checkLogin();
+// 保存した状態を戻してから、最初の一覧を描く。
+loadUIState().finally(() => {
+  Object.values(KINDS).forEach(renderFilter);
+  checkLogin();
+});
 
 // リポジトリフィルタの「すべて」「クリア」。メニューは閉じない。
 function setAllRepos(selected) {
   repoFilter.hidden = selected ? new Set() : new Set(repoFilter.repos);
   renderRepoFilter();
   for (const kind of Object.values(KINDS)) renderList(kind);
+  saveUIState();
 }
 document.getElementById("repo-filter-all").addEventListener("click", () => setAllRepos(true));
 document.getElementById("repo-filter-clear").addEventListener("click", () => setAllRepos(false));

@@ -619,3 +619,8 @@ func renameRetry(from, to string) error {
 	}
 	return err
 }
+
+// WriteFile は path の中身を data に置き換える。文書と同じく、一時ファイルに書いてから置き換える。
+func WriteFile(path string, data []byte) error {
+	return writeFileReplace(path, string(data))
+}
