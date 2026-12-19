@@ -666,7 +666,7 @@ class DetailView {
       review: $("review"), reviewHeading: $("review-heading"), revisionList: $("revision-list"), revisionEditors: $("revision-editors"),
       reports: $("reports"), reportList: $("report-list"), archive: $("detail-archive"),
       attachments: $("detail-attachments"), attachmentList: $("attachment-list"),
-      answerActions: $("answer-actions"), answerButton: $("answer-button"),
+      answerButton: $("answer-button"),
     };
     this.el.meter.addEventListener("mousemove", (e) => this.pointMeter(e));
     this.el.meter.addEventListener("mouseleave", () => (this.el.tip.hidden = true));
@@ -677,6 +677,7 @@ class DetailView {
     this.el.approve.addEventListener("click", () => this.submitReview(this.el.approve, "/approve", "承認できませんでした"));
     this.el.revise.addEventListener("click", () => this.submitReview(this.el.revise, "/revise", "修正を始められませんでした"));
     this.el.archive.addEventListener("click", () => this.archive());
+    this.el.answerButton.addEventListener("click", () => this.answer());
     this.el.questions.addEventListener("submit", (e) => {
       e.preventDefault();
       this.answer();
@@ -896,7 +897,7 @@ class DetailView {
     this.el.questions.hidden = questions.length === 0;
     this.el.answerError.hidden = true;
     this.el.questionList.replaceChildren(...questions.map((q, i) => renderQuestion(q, i, asking)));
-    this.el.answerActions.hidden = !(asking && questions.some((q) => !q.answer));
+    this.el.answerButton.hidden = !(asking && questions.some((q) => !q.answer));
   }
 
   async answer() {
