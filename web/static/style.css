@@ -111,9 +111,9 @@ h2.usage-name { flex: 1; display: block; font-size: 1em; }
 .tree button { border: none; border-radius: 0; background: none; text-align: left; padding: 0.5rem 0.75rem; }
 .tree button:hover { background: #f6f8fc; }
 .tree button.tree-fold { justify-content: flex-start; }
-.tree > li > .tree-fold { width: 100%; font-weight: bold; gap: 0.3rem; }
-.tree > li > .tree-fold .ti { color: #666; }
-.tree > li > .tree-fold .ti-database { margin-left: 0.2rem; }
+.tree button.tree-fold.tree-repo { flex: 1; min-width: 0; width: auto; font-weight: bold; gap: 0.3rem; }
+.tree .tree-repo .ti { color: #666; margin: 0; }
+.tree .tree-repo .ti-database { margin-left: 0.2rem; }
 .tree-row { display: flex; align-items: stretch; }
 /* 開閉のボタンが無い行も、名前の位置をそろえる。 */
 .tree-row > .tree-fold, .tree-space { flex: none; box-sizing: border-box; width: 2.5rem; }

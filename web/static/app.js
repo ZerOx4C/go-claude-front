@@ -281,7 +281,11 @@ function renderTree() {
     name.className = "doc-title";
     name.textContent = repo || "未定";
     toggle.append(repoIcon, name);
-    li.append(toggle, list);
+    toggle.classList.add("tree-repo");
+    const head = document.createElement("div");
+    head.className = "tree-row";
+    head.append(toggle, makeRepoAction(repo));
+    li.append(head, list);
     return li;
   }));
   treeEmpty.textContent = request.items.length > 0
@@ -328,6 +332,27 @@ function makeTreeLink(kind, item) {
   button.append(icon, title, status);
   button.addEventListener("click", () => go(pageHash(kind, item.id)));
   return button;
+}
+
+// リポジトリの行の右端の操作欄。押すと、そのリポジトリを対象にした要望の追加画面を開く。
+// 対象が未定の枝(名前が空)は、位置をそろえるため空の欄だけ置く。
+function makeRepoAction(repo) {
+  const cell = document.createElement("span");
+  cell.className = "row-action";
+  if (!repo) return cell;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-action-button";
+  button.title = button.ariaLabel = repo + " の要望を追加";
+  const icon = document.createElement("i");
+  icon.className = "ti ti-plus";
+  icon.setAttribute("aria-hidden", "true");
+  button.append(icon);
+  button.addEventListener("click", () => {
+    location.hash = "#/requests/new?repo=" + encodeURIComponent(repo);
+  });
+  cell.append(button);
+  return cell;
 }
 
 // 行の右端の操作欄。完了なら「アーカイブ」、依存先が完了している未着手のタスクなら「開始」のボタンを置く。
@@ -1604,11 +1629,11 @@ document.addEventListener("paste", (e) => {
 // ---- 要望の追加・編集の表示と送信 ----
 
 // id を渡すとその要望の編集、省くと新規追加として表示する。
-async function showForm(id) {
+async function showForm(id, repo) {
   const generation = ++formGeneration;
   form.reset();
   clearAttachments();
-  setFormRepos([]);
+  setFormRepos(!id && repo ? [repo] : []);
   formError.hidden = true;
   editingId = id ?? null;
   setHeading(formHeading, KINDS.request, id ? "要望を編集" : "要望を追加");
@@ -1780,7 +1805,7 @@ usagePopup.addEventListener("beforetoggle", renderUsage);
 
 // URL の # の後ろとページの対応。当てはまらなければ一覧に戻す。
 const ROUTES = [
-  [/^#\/requests\/new$/, "page-request-form", () => showForm()],
+  [/^#\/requests\/new(?:\?repo=([^&]*))?$/, "page-request-form", (repo) => showForm(undefined, repo)],
   [/^#\/requests\/([^/]+)\/edit$/, "page-request-form", (id) => showForm(id)],
   [/^#\/requests\/([^/]+)$/, "page-request", (id) => showDetail(requestView, id)],
   [/^#\/tasks\/([^/]+)$/, "page-task", (id) => showDetail(taskView, id)],
@@ -1817,7 +1842,7 @@ async function route() {
       clearAttachments();
     }
     window.scrollTo(0, 0);
-    await show(...m.slice(1).map(decodeURIComponent));
+    await show(...m.slice(1).map((v) => v === undefined ? v : decodeURIComponent(v)));
     await loadAll();
     return;
   }
