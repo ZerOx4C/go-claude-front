@@ -124,10 +124,7 @@ func (r *Runner) Schedule() {
 		log.Printf("schedule: %v", err)
 		return
 	}
-	status := map[string]string{}
-	for _, t := range list {
-		status[t.ID] = t.Status
-	}
+	status := statusMap(list)
 	// 古いものから始める。
 	for _, t := range slices.Backward(list) {
 		start := r.StartTask
@@ -138,20 +135,54 @@ func (r *Runner) Schedule() {
 		default:
 			continue
 		}
-		ready := true
-		for _, dep := range t.Depends {
-			if s, ok := status[dep]; ok && !docs.Finished(s) {
-				ready = false
-				break
-			}
-		}
-		if !ready {
+		if !dependsFinished(t.Depends, status) {
 			continue
 		}
 		if err := start(t.ID); err != nil && !errors.Is(err, docs.ErrStatusChanged) {
 			log.Printf("schedule: start task %s: %v", t.ID, err)
 		}
 	}
+}
+
+func statusMap(list []docs.Item) map[string]string {
+	status := map[string]string{}
+	for _, t := range list {
+		status[t.ID] = t.Status
+	}
+	return status
+}
+
+// dependsFinished は依存先がすべて完了(アーカイブ済み含む)かを返す。見つからない依存先は完了とみなす。
+func dependsFinished(depends []string, status map[string]string) bool {
+	for _, dep := range depends {
+		if s, ok := status[dep]; ok && !docs.Finished(s) {
+			return false
+		}
+	}
+	return true
+}
+
+// ErrDependsNotFinished は、依存先に完了していないタスクがあって始められないことを表す。
+var ErrDependsNotFinished = errors.New("依存先が完了していません")
+
+// StartTaskManually は利用者が選んだタスク id を始める。一時停止モードでも始める。
+// 失敗したタスクはやり直す。未着手のタスクは、依存先がすべて完了しているときだけ始める。
+func (r *Runner) StartTaskManually(id string) error {
+	t, err := r.tasks.Get(id)
+	if err != nil {
+		return err
+	}
+	if t.Status != docs.StatusOpen {
+		return r.RetryTask(id)
+	}
+	list, err := r.tasks.List()
+	if err != nil {
+		return err
+	}
+	if !dependsFinished(t.Depends, statusMap(list)) {
+		return ErrDependsNotFinished
+	}
+	return r.StartTask(id)
 }
 
 // StartRequest は未着手か失敗した要望 id を tasking にしてからタスク化を始める。

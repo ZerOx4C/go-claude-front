@@ -247,6 +247,30 @@ func TestRetryTask(t *testing.T) {
 	}
 }
 
+func TestStartTaskManually(t *testing.T) {
+	e := setupPaused(t, quickPlanner{}, quickWorker{})
+	first, _ := e.tasks.Add("先", "test-slug", "")
+	second, _ := e.tasks.Add("後", "test-slug", "")
+	if err := e.tasks.SetDepends(second.ID, []string{first.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.StartTaskManually(second.ID); !errors.Is(err, ErrDependsNotFinished) {
+		t.Fatalf("err = %v", err)
+	}
+	if s := e.status(t, e.tasks, second.ID); s != docs.StatusOpen {
+		t.Fatalf("status = %q", s)
+	}
+	// 一時停止モードでも、依存先の無いタスクは始められる。
+	if err := e.r.StartTaskManually(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+	if err := e.r.StartTaskManually(second.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.wait(t, 1)
+}
+
 func TestResume(t *testing.T) {
 	e := setupPaused(t, quickPlanner{}, quickWorker{})
 	// タスクは作ったが review にする前に止まった要望。

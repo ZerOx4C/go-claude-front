@@ -106,6 +106,7 @@ async function loadAll() {
   for (const view of [requestView, taskView]) {
     if (!view.detail || view.page.hidden) continue;
     view.renderLinks();
+    view.renderStart();
     view.renderRevisionEditors();
     const item = view.kind.items.find((it) => it.id === view.detail.id);
     if (!item) {
@@ -659,7 +660,7 @@ class DetailView {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
       meter: $("token-meter"), tip: $("token-tip"),
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
-      failure: $("detail-failure"), start: $("detail-start"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
+      failure: $("detail-failure"), start: $("detail-start"), startNote: $("detail-start-note"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       approve: $("detail-approve"), revise: $("detail-revise"),
       review: $("review"), reviewHeading: $("review-heading"), revisionList: $("revision-list"), revisionEditors: $("revision-editors"),
@@ -732,6 +733,7 @@ class DetailView {
     el.links.hidden = true;
     el.failure.hidden = true;
     el.start.hidden = true;
+    el.startNote.hidden = true;
     el.approve.hidden = true;
     el.revise.hidden = true;
     el.archive.hidden = true;
@@ -780,8 +782,7 @@ class DetailView {
     el.del.hidden = !(editable || interrupted);
     // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
     const failed = d.status === "failed";
-    el.start.hidden = !(failed || (d.status === "open" && this.kind === KINDS.request));
-    el.start.textContent = failed ? "やり直す" : "タスク化を始める";
+    this.renderStart();
     // 中断のタスクは、一時停止モードでも続きから再開できる。
     el.resume.hidden = !interrupted;
     el.archive.hidden = d.status !== "done";
@@ -820,6 +821,24 @@ class DetailView {
     const y = e.clientY + gap + tip.offsetHeight > document.documentElement.clientHeight ? e.clientY - gap - tip.offsetHeight : e.clientY + gap;
     tip.style.left = Math.max(4, x) + "px";
     tip.style.top = y + "px";
+  }
+
+  // 開始ボタンの文言と、依存先が未完了のときの無効・案内文を整える。一覧を読み直したときにも呼ぶ。
+  renderStart() {
+    const d = this.detail, el = this.el;
+    if (!d) return;
+    const failed = d.status === "failed";
+    // 未着手のタスクは、依存先がすべて完了していれば一時停止モードでも1件ずつ始められる。
+    // アーカイブ済みは完了とみなし、一覧に無い依存先も完了とみなす(サーバーの Schedule と同じ)。
+    const openTask = d.status === "open" && this.kind === KINDS.task;
+    el.start.hidden = !(failed || d.status === "open");
+    el.start.textContent = failed ? "やり直す" : openTask ? "開始する" : "タスク化を始める";
+    const blocked = openTask && (d.depends || []).some((id) => {
+      const s = statusOf(KINDS.task.items, id);
+      return s !== undefined && s !== "done" && s !== "archived";
+    });
+    el.start.disabled = blocked;
+    el.startNote.hidden = !blocked;
   }
 
   // 状態の下に、関係する文書へのリンクと対象リポジトリの名前を見出しごとに並べる。

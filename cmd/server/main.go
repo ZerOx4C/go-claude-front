@@ -250,7 +250,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	mux.HandleFunc("POST /api/tasks/{id}/answers", answerHandler(taskStore, viewTask, runner.AnswerTask))
 	// 未着手か失敗した要望のタスク化を始める。タスクは、失敗したものの作業をやり直す。
 	mux.HandleFunc("POST /api/requests/{id}/start", startHandler(reqStore, viewRequest, runner.StartRequest))
-	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.RetryTask))
+	mux.HandleFunc("POST /api/tasks/{id}/start", startHandler(taskStore, viewTask, runner.StartTaskManually))
 	// 中断したタスクの作業を続きから進める。一時停止モードでも始める。
 	mux.HandleFunc("POST /api/tasks/{id}/resume", startHandler(taskStore, viewTask, runner.ResumeTask))
 	// 承認待ちの要望を承認するか、配下のタスクに保存した修正指示の反映を始める。
@@ -477,6 +477,10 @@ func startHandler(s *docs.Store, v view, start func(string) error) http.HandlerF
 		err := start(id)
 		if errors.Is(err, docs.ErrStatusChanged) {
 			http.Error(w, "状態が変わっていたため、実行できませんでした", http.StatusConflict)
+			return
+		}
+		if errors.Is(err, pipeline.ErrDependsNotFinished) {
+			http.Error(w, "依存先が完了していないので開始できません", http.StatusConflict)
 			return
 		}
 		if err != nil {

@@ -262,3 +262,6 @@ h2.viewer-title { display: block; }
 .revision-text:read-only { background: #f4f4f4; color: #555; }
 .revision-locked { margin: 0; padding: 0.3rem 0.6rem; color: #555; font-size: 0.9em; }
 .revision-editor .error { padding: 0.3rem 0.6rem; }
+
+/* 開始できない理由。ボタンの行のすぐ上に右寄せで出す。 */
+.note-right { text-align: right; margin: 0 0 0.25rem; }
