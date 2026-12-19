@@ -121,6 +121,13 @@ h2.usage-name { flex: 1; display: block; font-size: 1em; }
 .tree button.tree-link { flex: 1; min-width: 0; width: 100%; gap: 0.3rem; padding-left: 0.3rem; }
 .tree-link .doc-title { flex: 1; min-width: 0; }
 .tree-link .ti { color: #666; }
+/* 行の右端の操作欄。操作が無い行も同じ幅を取り、右端をそろえる。ボタンに枠線と背景は付けない。 */
+.row-action { flex: none; display: flex; align-items: stretch; box-sizing: border-box; width: 2.5rem; }
+.doc-list li { display: flex; align-items: stretch; }
+.doc-list li > button:first-child { flex: 1; min-width: 0; width: auto; }
+.doc-list button.row-action-button, .tree button.row-action-button { flex: 1; justify-content: center; padding: 0; border: none; background: none; color: #666; }
+.doc-list button.row-action-button:hover:not(:disabled), .tree button.row-action-button:hover:not(:disabled) { background: #f6f8fc; color: #222; }
+button.row-action-button:disabled { opacity: 0.35; }
 .status { flex: none; font-size: 0.85em; padding: 0.1rem 0.6rem; border-radius: 999px; background: #eee; color: #333; }
 .status-open { background: #e3edfc; color: #1f4f99; }
 .status-tasking { background: #fdf1d8; color: #7a5300; }

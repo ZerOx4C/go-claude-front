@@ -181,7 +181,7 @@ function renderList(kind) {
     applyStatus(status, it.status);
     button.append(title, status);
     button.addEventListener("click", () => go(pageHash(kind, it.id)));
-    li.append(button);
+    li.append(button, makeRowAction(kind, it));
     return li;
   }));
   kind.empty.textContent = kind.items.length > 0
@@ -254,18 +254,19 @@ function renderTree() {
       if (children.length === 0) {
         const space = document.createElement("span");
         space.className = "tree-space";
-        row.append(space, link);
+        row.append(space, link, makeRowAction(request, item));
         return li;
       }
       const list = document.createElement("ul");
       list.append(...children.map((child) => {
         const childItem = document.createElement("li");
-        childItem.append(makeTreeLink(task, child));
+        childItem.className = "tree-row";
+        childItem.append(makeTreeLink(task, child), makeRowAction(task, child));
         return childItem;
       }));
       const toggle = makeFoldButton(JSON.stringify([repo, item.id]), list);
       toggle.setAttribute("aria-label", item.title + " のタスク");
-      row.append(toggle, link);
+      row.append(toggle, link, makeRowAction(request, item));
       li.append(list);
       return li;
     });
@@ -327,6 +328,58 @@ function makeTreeLink(kind, item) {
   button.append(icon, title, status);
   button.addEventListener("click", () => go(pageHash(kind, item.id)));
   return button;
+}
+
+// 行の右端の操作欄。完了なら「アーカイブ」、依存先が完了している未着手のタスクなら「開始」のボタンを置く。
+// 操作が無い行も同じ幅の欄を置き、右端をそろえる。
+function makeRowAction(kind, item) {
+  const cell = document.createElement("span");
+  cell.className = "row-action";
+  let spec = null;
+  if (item.status === "done") {
+    spec = { icon: "ti-archive", label: "アーカイブ", run: () => archiveFromRow(kind, item) };
+  } else if (item.status === "open" && kind === KINDS.task) {
+    spec = { icon: "ti-player-play", label: "開始", run: () => startFromRow(kind, item) };
+    if (hasUnfinishedDepends(item)) spec.blocked = "依存先が完了していないので開始できません";
+  }
+  if (!spec) return cell;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "row-action-button";
+  button.title = button.ariaLabel = spec.blocked || spec.label;
+  button.disabled = !!spec.blocked;
+  const icon = document.createElement("i");
+  icon.className = "ti " + spec.icon;
+  icon.setAttribute("aria-hidden", "true");
+  button.append(icon);
+  button.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    button.disabled = true;
+    kind.error.hidden = true;
+    try {
+      if (await spec.run()) await loadAll();
+    } catch (err) {
+      showError(kind.error, spec.label + "できませんでした: " + err.message);
+    } finally {
+      button.disabled = !!spec.blocked;
+    }
+  });
+  cell.append(button);
+  return cell;
+}
+
+// 行のアーカイブ。確認を挟み、やめたら false を返す。
+async function archiveFromRow(kind, item) {
+  const body = await chooseArchive(kind, item, { confirmFirst: true });
+  if (body === null) return false;
+  await postAction(kind, item.id, "/archive", body);
+  return true;
+}
+
+// 行の開始。
+async function startFromRow(kind, item) {
+  await postAction(kind, item.id, "/start", {});
+  return true;
 }
 
 // ---- 一覧の絞り込み ----
@@ -834,10 +887,7 @@ class DetailView {
     const openTask = d.status === "open" && this.kind === KINDS.task;
     el.start.hidden = !(failed || d.status === "open");
     el.start.textContent = failed ? "やり直す" : openTask ? "開始する" : "タスク化を始める";
-    const blocked = openTask && (d.depends || []).some((id) => {
-      const s = statusOf(KINDS.task.items, id);
-      return s !== undefined && s !== "done" && s !== "archived";
-    });
+    const blocked = openTask && hasUnfinishedDepends(d);
     el.start.disabled = blocked;
     el.startNote.hidden = !blocked;
   }
@@ -1001,11 +1051,7 @@ class DetailView {
     const since = draftClock;
     button.disabled = true;
     try {
-      const detail = await api(docURL(this.kind, id) + path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const detail = await postAction(this.kind, id, path, body);
       if (this.detail?.id === id) {
         this.generation++;
         this.show(detail, since);
@@ -1049,22 +1095,10 @@ class DetailView {
     this.el.error.hidden = true;
     try {
       // 画面の一覧は古いことがあるので、読み直してから関係する文書を探す。
-      const [requests, tasks] = await Promise.all([api(KINDS.request.api), api(KINDS.task.api)]);
       // 待っているあいだに別のページに移ったら、やめる。
       const left = () => this.page.hidden || this.detail?.id !== id || document.body.classList.contains("gated");
-      if (left()) return;
-      const related = findRelated(this.kind, this.detail, requests, tasks);
-      let body = {};
-      if (related.length > 0) {
-        const choice = await askArchive(related);
-        if (choice === "" || left()) return;
-        if (choice === "all") {
-          body = {
-            request: related.some(([kind]) => kind === KINDS.request),
-            tasks: related.filter(([kind]) => kind === KINDS.task).map(([, item]) => item.id),
-          };
-        }
-      }
+      const body = await chooseArchive(this.kind, this.detail, { left });
+      if (body === null) return;
       await this.advance(button, "/archive", "アーカイブできませんでした", body);
     } catch (e) {
       showError(this.el.error, "アーカイブできませんでした: " + e.message);
@@ -1086,6 +1120,44 @@ class DetailView {
       this.el.del.disabled = false;
     }
   }
+}
+
+// 依存先に、完了していないものがあれば true を返す。
+// アーカイブ済みは完了とみなし、一覧に無い依存先も完了とみなす(サーバーの Schedule と同じ)。
+function hasUnfinishedDepends(d) {
+  return (d.depends || []).some((id) => {
+    const s = statusOf(KINDS.task.items, id);
+    return s !== undefined && s !== "done" && s !== "archived";
+  });
+}
+
+// 文書に POST の操作を送り、返ってきた詳細を返す。
+function postAction(kind, id, path, body) {
+  return api(docURL(kind, id) + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+// アーカイブの送り先と範囲を決める。やめるときは null、そうでなければ /archive へ送る本文を返す。
+// 一緒にアーカイブできる文書があれば askArchive で尋ね、無ければ confirmFirst のときだけ confirm で確認する。
+// left は待っているあいだに画面を離れたかを返す関数。離れたらやめる。
+async function chooseArchive(kind, d, { left = () => false, confirmFirst = false } = {}) {
+  // 画面の一覧は古いことがあるので、読み直してから関係する文書を探す。
+  const [requests, tasks] = await Promise.all([api(KINDS.request.api), api(KINDS.task.api)]);
+  if (left()) return null;
+  const related = findRelated(kind, d, requests, tasks);
+  if (related.length === 0) {
+    return confirmFirst && !confirm(`${kind.noun}「${d.title}」をアーカイブします。元に戻せません。よろしいですか？`) ? null : {};
+  }
+  const choice = await askArchive(related);
+  if (choice === "" || left()) return null;
+  if (choice !== "all") return {};
+  return {
+    request: related.some(([k]) => k === KINDS.request),
+    tasks: related.filter(([k]) => k === KINDS.task).map(([, item]) => item.id),
+  };
 }
 
 // kind の文書 d と一緒にアーカイブできる文書を、[種類, 一覧の項目] の並びで返す。対象は完了のものだけ。
