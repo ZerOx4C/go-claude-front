@@ -19,6 +19,7 @@ var (
 	callWindowProc       = user32.NewProc("CallWindowProcW")
 	findWindow           = user32.NewProc("FindWindowExW")
 	getDpiForSystem      = user32.NewProc("GetDpiForSystem")
+	getDpiForWindow      = user32.NewProc("GetDpiForWindow")
 	getSystemMetrics     = user32.NewProc("GetSystemMetrics")
 	isIconic             = user32.NewProc("IsIconic")
 	loadImage            = user32.NewProc("LoadImageW")
@@ -42,10 +43,15 @@ const (
 	swpNoActive  = 0x0010
 	wmSetIcon    = 0x0080
 	iconSmall    = 0
+	iconBig      = 1
 	imageIcon    = 1
 	lrShared     = 0x8000
 	smCxSmIcon   = 49
 	smCySmIcon   = 50
+
+	// bigIcon は、拡大率100%で大きいアイコンに付ける絵の大きさ。タスクバー(24px)へは半分に、
+	// Alt+Tab(32px)へは3分の2に縮めて描かれる。どちらかの大きさにすると、もう一方では引き伸ばされてぼやける。
+	bigIcon = 48
 
 	// iconID は exe に埋め込んだアイコンのID。Makefile の go-winres が、このIDで埋め込む。
 	iconID = 1
@@ -79,7 +85,7 @@ func Run(ctx context.Context, o Options) error {
 		return errWebViewNotStarted
 	}
 	w.SetSize(scale(minWidth), scale(minHeight), webview2.HintMin)
-	setSmallIcon(uintptr(w.Window()))
+	setIcons(uintptr(w.Window()))
 
 	// go-webview2 は閉じる前に尋ねる手段も、拡大率の違う画面へ移ったときの処理も持たないので、
 	// ウィンドウへの通知を先に受け取って自分で扱う。
@@ -115,15 +121,25 @@ func Run(ctx context.Context, o Options) error {
 	return nil
 }
 
-// setSmallIcon は、タイトルバーに出す小さいアイコンを、その大きさの絵で付け直す。
-// go-webview2 は大きいアイコンを縮めて使うので、そのままだと絵がつぶれる。
-func setSmallIcon(hwnd uintptr) {
+// setIcons は、ウィンドウのアイコンを、描かれる大きさの絵で付け直す。
+// go-webview2 は SM_CXICON(100%で32px)の絵を1枚だけ付けるので、それより小さく描くタイトルバー(16px)と
+// タスクバー(24px)では縮められてぼやける。
+func setIcons(hwnd uintptr) {
+	hinst, _, _ := getModuleHandle.Call(0)
+	set := func(kind, cx, cy uintptr) {
+		if icon, _, _ := loadImage.Call(hinst, iconID, imageIcon, cx, cy, lrShared); icon != 0 {
+			sendMessage.Call(hwnd, wmSetIcon, kind, icon)
+		}
+	}
 	cx, _, _ := getSystemMetrics.Call(smCxSmIcon)
 	cy, _, _ := getSystemMetrics.Call(smCySmIcon)
-	hinst, _, _ := getModuleHandle.Call(0)
-	if icon, _, _ := loadImage.Call(hinst, iconID, imageIcon, cx, cy, lrShared); icon != 0 {
-		sendMessage.Call(hwnd, wmSetIcon, iconSmall, icon)
+	set(iconSmall, cx, cy)
+	dpi := uintptr(96)
+	if getDpiForWindow.Find() == nil {
+		dpi, _, _ = getDpiForWindow.Call(hwnd)
 	}
+	size := bigIcon * dpi / 96
+	set(iconBig, size, size)
 }
 
 func confirm(hwnd uintptr, title, text string) bool {
