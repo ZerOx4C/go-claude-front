@@ -98,10 +98,12 @@ func (it Item) Editable() bool {
 	return it.Status == StatusOpen || it.Status == StatusFailed
 }
 
-// Deletable は削除できる状態なら true を返す。編集できるもののほか、承認待ちと中断のタスクも消せる。
-// 中断は、失敗と同じく作業が止まっているので消せる。承認待ちの要望は、タスクが残ってしまうので消せない。
+// Deletable は削除できる状態なら true を返す。編集できるもののほか、承認待ちの要望・タスク、質問中の要望、中断のタスクも消せる。
+// 中断は、失敗と同じく作業が止まっているので消せる。質問中の要望は回答を待って止まっているので消せる。
+// 要望を消すときは、呼ぶ側がそのタスクも消す。質問中のタスクは作業の途中なので消せない。
 func (it Item) Deletable() bool {
-	return it.Editable() || it.Status == StatusInterrupted || it.Status == StatusReview && it.Request != ""
+	return it.Editable() || it.Status == StatusInterrupted || it.Status == StatusReview ||
+		it.Status == StatusAsking && it.Request == ""
 }
 
 // Detail は文書1件の見出し情報と本文。

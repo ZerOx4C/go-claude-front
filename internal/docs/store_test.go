@@ -264,3 +264,29 @@ func TestInterruptedCanDeleteButNotUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeletable(t *testing.T) {
+	for _, c := range []struct {
+		status  string
+		request string
+		want    bool
+	}{
+		{StatusOpen, "", true},
+		{StatusFailed, "", true},
+		{StatusAsking, "", true},
+		{StatusReview, "", true},
+		{StatusTasking, "", false},
+		{StatusTasked, "", false},
+		{StatusDone, "", false},
+		{StatusArchived, "", false},
+		{StatusReview, "r", true},
+		{StatusInterrupted, "r", true},
+		{StatusAsking, "r", false},
+		{StatusWorking, "r", false},
+		{StatusDone, "r", false},
+	} {
+		if got := (Item{Status: c.status, Request: c.request}).Deletable(); got != c.want {
+			t.Errorf("Deletable(%s, request %q) = %v", c.status, c.request, got)
+		}
+	}
+}

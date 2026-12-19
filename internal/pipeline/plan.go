@@ -504,3 +504,32 @@ func (r *Runner) tasksOf(requestID string) ([]docs.Item, error) {
 	}
 	return tasks, nil
 }
+
+// DeleteRequest は要望 id を消し、そのタスクもすべて消す。消したタスクは1件ずつ discard に渡して、作業フォルダを片付けさせる。
+// 要望が削除できる状態(未着手・失敗・質問中・承認待ち)でなければ、何も消さずに docs.ErrNotOpen を返す。
+// 状態の確認と削除は要望の Store の中でまとめて行うので、処理中に変わった要望は消さない。
+func (r *Runner) DeleteRequest(id string, discard func(docs.Detail)) error {
+	if err := r.requests.Delete(id); err != nil {
+		return err
+	}
+	// 要望を先に消したので、ここで止まってもタスクは要望の無いまま残るだけで、処理は進まない。
+	tasks, err := r.tasksOf(id)
+	if err != nil {
+		log.Printf("delete request %s: %v", id, err)
+		return nil
+	}
+	for _, t := range tasks {
+		task, err := r.tasks.Get(t.ID)
+		if err == nil {
+			err = r.tasks.Delete(t.ID)
+		}
+		if err != nil {
+			log.Printf("delete request %s: task %s: %v", id, t.ID, err)
+			continue
+		}
+		discard(task)
+	}
+	// 消したタスクに依存していたタスクは、始められるようになる。
+	r.Schedule()
+	return nil
+}

@@ -240,7 +240,8 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/requests", listHandler(reqStore))
 	mux.HandleFunc("GET /api/requests/{id}", getHandler(reqStore, viewRequest))
-	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(reqStore))
+	// 要望を消すときは、そのタスクも消し、タスクを消したときと同じく作業フォルダを片付ける。
+	mux.HandleFunc("DELETE /api/requests/{id}", deleteHandler(func(id string) error { return runner.DeleteRequest(id, discard) }))
 	requests := requestAPI{store: reqStore, namer: namer, start: runner.StartRequest, maxUpload: maxUpload}
 	mux.HandleFunc("POST /api/requests", requests.add)
 	mux.HandleFunc("PUT /api/requests/{id}", requests.update)
@@ -439,9 +440,10 @@ func getHandler(s *docs.Store, v view) http.HandlerFunc {
 	}
 }
 
-func deleteHandler(s *docs.Store) http.HandlerFunc {
+// deleteHandler は文書を del で消す。
+func deleteHandler(del func(id string) error) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := s.Delete(r.PathValue("id")); err != nil {
+		if err := del(r.PathValue("id")); err != nil {
 			writeStoreError(w, "delete", err)
 			return
 		}

@@ -230,16 +230,58 @@ func TestFailureDiscardsTasks(t *testing.T) {
 
 func TestApproveNeedsTasks(t *testing.T) {
 	e, id, tasks := proposed(t, nil)
-	// 承認待ちのタスクは消せるが、要望は消せない。
+	// 承認待ちのタスクは消せる。
 	for _, it := range tasks {
 		if err := e.tasks.Delete(it.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := e.reqs.Delete(id); !errors.Is(err, docs.ErrNotOpen) {
-		t.Fatalf("delete request err = %v", err)
-	}
 	if err := e.r.Approve(id); !errors.Is(err, ErrNoTasks) {
 		t.Fatalf("approve err = %v", err)
+	}
+}
+
+func TestDeleteRequestDeletesTasks(t *testing.T) {
+	for _, status := range []string{docs.StatusReview, docs.StatusAsking} {
+		t.Run(status, func(t *testing.T) {
+			e, id, tasks := proposed(t, nil)
+			// 修正指示のあとの質問中も、タスクが残っている。
+			if status == docs.StatusAsking {
+				if err := e.reqs.SetStatus(id, docs.StatusReview, docs.StatusAsking); err != nil {
+					t.Fatal(err)
+				}
+			}
+			other, _ := e.tasks.Add("ほかの要望のタスク", "other", "", docs.Field{Key: "request", Value: "other-request"})
+			var discarded []string
+			if err := e.r.DeleteRequest(id, func(d docs.Detail) { discarded = append(discarded, d.ID) }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.reqs.Get(id); !errors.Is(err, docs.ErrNotFound) {
+				t.Fatalf("request remains: %v", err)
+			}
+			list, _ := e.tasks.List()
+			if len(list) != 1 || list[0].ID != other.ID {
+				t.Fatalf("tasks = %+v", list)
+			}
+			if len(discarded) != len(tasks) {
+				t.Fatalf("discarded = %v", discarded)
+			}
+		})
+	}
+}
+
+func TestDeleteRequestWhileTasking(t *testing.T) {
+	e, id, tasks := proposed(t, nil)
+	if err := e.reqs.SetStatus(id, docs.StatusReview, docs.StatusTasking); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.r.DeleteRequest(id, func(docs.Detail) { t.Error("discarded") }); !errors.Is(err, docs.ErrNotOpen) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := e.reqs.Get(id); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := e.tasks.List(); len(list) != len(tasks) {
+		t.Fatalf("tasks = %+v", list)
 	}
 }

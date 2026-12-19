@@ -788,7 +788,7 @@ class DetailView {
       title: $("detail-title"), status: $("detail-status"), created: $("detail-created"),
       meter: $("token-meter"), tip: $("token-tip"),
       links: $("detail-links"), body: $("detail-body"), error: $("detail-error"),
-      failure: $("detail-failure"), start: $("detail-start"), startNote: $("detail-start-note"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), close: $("detail-close"),
+      failure: $("detail-failure"), start: $("detail-start"), startNote: $("detail-start-note"), resume: $("detail-resume"), edit: $("detail-edit"), del: $("detail-delete"), discard: $("detail-discard"), close: $("detail-close"),
       questions: $("questions"), questionList: $("question-list"), answerError: $("answer-error"),
       approve: $("detail-approve"), revise: $("detail-revise"),
       review: $("review"), reviewHeading: $("review-heading"), revisionList: $("revision-list"), revisionEditors: $("revision-editors"),
@@ -799,7 +799,8 @@ class DetailView {
     this.el.meter.addEventListener("mousemove", (e) => this.pointMeter(e));
     this.el.meter.addEventListener("mouseleave", () => (this.el.tip.hidden = true));
     this.el.edit.addEventListener("click", () => go("#/requests/" + encodeURIComponent(this.detail.id) + "/edit"));
-    this.el.del.addEventListener("click", () => this.remove());
+    this.el.del.addEventListener("click", () => this.remove(this.el.del));
+    this.el.discard.addEventListener("click", () => this.remove(this.el.discard));
     this.el.start.addEventListener("click", () => this.advance(this.el.start, "/start", "始められませんでした"));
     this.el.resume.addEventListener("click", () => this.advance(this.el.resume, "/resume", "再開できませんでした"));
     this.el.approve.addEventListener("click", () => this.submitReview(this.el.approve, "/approve", "承認できませんでした"));
@@ -870,6 +871,7 @@ class DetailView {
     el.reports.hidden = true;
     el.edit.hidden = true;
     el.del.hidden = true;
+    el.discard.hidden = true;
     showError(el.error, message);
   }
 
@@ -909,6 +911,8 @@ class DetailView {
     // 中断のタスクは、失敗と同じく作業が止まっているので削除できる。
     const interrupted = d.status === "interrupted";
     el.del.hidden = !(editable || interrupted);
+    // 質問中と承認待ちの要望は破棄できる。そのタスクも一緒に消える。
+    el.discard.hidden = !(this.kind === KINDS.request && (d.status === "asking" || d.status === "review"));
     // 失敗したものはやり直せる。未着手の要望もここから始められる。未着手のタスクは、再生モードで依存先の順に始める。
     const failed = d.status === "failed";
     this.renderStart();
@@ -1182,17 +1186,23 @@ class DetailView {
     }
   }
 
-  async remove() {
+  // 開いている文書を削除する。button は押されたボタン(削除か破棄)。
+  async remove(button) {
     const d = this.detail;
-    if (!confirm(`${this.kind.noun}「${d.title}」を削除します。元に戻せません。よろしいですか？`)) return;
-    this.el.del.disabled = true;
+    const discarding = button === this.el.discard;
+    const verb = discarding ? "破棄" : "削除";
+    // 要望を消すとタスクも消える。承認待ちのほか、修正指示のあとの質問中にもタスクがある。
+    const hasTasks = this.kind === KINDS.request && (d.status === "review" || KINDS.task.items.some((t) => t.request === d.id));
+    const tasks = hasTasks ? "この要望のタスクもすべて削除されます。" : "";
+    if (!confirm(`${this.kind.noun}「${d.title}」を${verb}します。${tasks}元に戻せません。よろしいですか？`)) return;
+    button.disabled = true;
     try {
       await api(docURL(this.kind, d.id), { method: "DELETE" });
       go("#/");
     } catch (e) {
-      showError(this.el.error, "削除できませんでした: " + e.message);
+      showError(this.el.error, verb + "できませんでした: " + e.message);
     } finally {
-      this.el.del.disabled = false;
+      button.disabled = false;
     }
   }
 }
