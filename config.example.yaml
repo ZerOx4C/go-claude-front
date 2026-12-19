@@ -32,5 +32,6 @@ claude:
     # 難度が標準のタスクと、難しいタスクを実装する。
     working: sonnet
     working_hard: opus
-    # 実装を検証する。
-    verifying: opus
+    # 難度が標準のタスクと、難しいタスクの実装を検証する。
+    verifying: sonnet
+    verifying_hard: opus

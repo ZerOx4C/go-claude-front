@@ -205,7 +205,7 @@ func run(cfg config.Config, show func(ctx context.Context, url string, runner *p
 			return err
 		}
 		m := cfg.Claude.Models
-		w, err := working.New(workClient, taskStore, reqStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying}, cfg.WorkspaceDir, cfg.Data.Worktrees, cfg.Data.Screenshots)
+		w, err := working.New(workClient, taskStore, reqStore, working.Models{Standard: m.Working, Hard: m.WorkingHard, Verify: m.Verifying, VerifyHard: m.VerifyingHard}, cfg.WorkspaceDir, cfg.Data.Worktrees, cfg.Data.Screenshots)
 		if err != nil {
 			return err
 		}

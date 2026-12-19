@@ -51,8 +51,8 @@ type Requests interface {
 type Models struct {
 	// Standard と Hard は、難度が標準のタスクと難しいタスクを実装するモデル。
 	Standard, Hard string
-	// Verify は検証するモデル。
-	Verify string
+	// Verify と VerifyHard は、難度が標準のタスクと難しいタスクを検証するモデル。
+	Verify, VerifyHard string
 }
 
 // Worker は Claude に作業させる pipeline.Worker。New で作る。
@@ -412,9 +412,13 @@ func (j *job) verify(ctx context.Context, commit string) (verifyAnswer, error) {
 	fmt.Fprintf(&b, "基準のブランチ: %s\n画像フォルダ: %s\n\n# タスク\n\n<task>\n# %s\n\n%s\n</task>\n", j.tree.Main, filepath.ToSlash(shots), j.task.Title, j.task.Body)
 	attach.Write(&b, j.files)
 	ask.WriteAnswers(&b, j.task.Questions)
+	model := j.models.Verify
+	if j.task.Difficulty == docs.DifficultyHard {
+		model = j.models.VerifyHard
+	}
 	var out verifyAnswer
 	_, err = j.runner.Run(ctx, claude.Request{
-		Label: "verify", Doc: j.task.ID, Model: j.models.Verify, System: attach.System(verifySystem, verifyAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
+		Label: "verify", Doc: j.task.ID, Model: model, System: attach.System(verifySystem, verifyAttachRules, j.files), Schema: string(schema), Dir: j.tree.Dir, Prompt: b.String(),
 		Tools: []string{"Read", "Grep", "Glob", "Bash"}, Write: true, AddDirs: append([]string{shots}, attach.Dirs(j.files)...),
 	}, &out)
 	if err != nil {

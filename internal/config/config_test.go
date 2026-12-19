@@ -68,17 +68,17 @@ func TestLoadClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Claude{Command: "claude", Timeout: 10 * time.Minute, MaxParallel: 2, WorkTimeout: time.Hour, WorkMaxParallel: 2,
-		Models: Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "opus"}}
+		Models: Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "sonnet", VerifyingHard: "opus"}}
 	if cfg.Claude != want || cfg.WorkspaceDir != ".." {
 		t.Fatalf("default = %+v", cfg)
 	}
 
-	cfg, err = load("workspace_dir: ws\nclaude:\n  enabled: true\n  command: my-claude\n  timeout: 90s\n  max_parallel: 3\n  work_timeout: 2h\n  work_max_parallel: 4\n  models:\n    naming: sonnet\n    tasking: fable\n    working: m1\n    working_hard: m2\n    verifying: m3\n")
+	cfg, err = load("workspace_dir: ws\nclaude:\n  enabled: true\n  command: my-claude\n  timeout: 90s\n  max_parallel: 3\n  work_timeout: 2h\n  work_max_parallel: 4\n  models:\n    naming: sonnet\n    tasking: fable\n    working: m1\n    working_hard: m2\n    verifying: m3\n    verifying_hard: m4\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want = Claude{Enabled: true, Command: "my-claude", Timeout: 90 * time.Second, MaxParallel: 3, WorkTimeout: 2 * time.Hour, WorkMaxParallel: 4,
-		Models: Models{Naming: "sonnet", Tasking: "fable", Working: "m1", WorkingHard: "m2", Verifying: "m3"}}
+		Models: Models{Naming: "sonnet", Tasking: "fable", Working: "m1", WorkingHard: "m2", Verifying: "m3", VerifyingHard: "m4"}}
 	if cfg.Claude != want || cfg.WorkspaceDir != filepath.Join(dir, "ws") {
 		t.Fatalf("cfg = %+v", cfg)
 	}

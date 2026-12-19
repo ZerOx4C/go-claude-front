@@ -93,8 +93,9 @@ type Models struct {
 	// Working と WorkingHard は、難度が標準のタスクと難しいタスクを実装するモデル。
 	Working     string `yaml:"working"`
 	WorkingHard string `yaml:"working_hard"`
-	// Verifying は実装を検証するモデル。
-	Verifying string `yaml:"verifying"`
+	// Verifying と VerifyingHard は、難度が標準のタスクと難しいタスクを検証するモデル。
+	Verifying     string `yaml:"verifying"`
+	VerifyingHard string `yaml:"verifying_hard"`
 }
 
 // ClaudeOptions は claude.New に渡す設定を返す。
@@ -136,7 +137,7 @@ func Load(path string) (Config, error) {
 			MaxParallel:     2,
 			WorkTimeout:     time.Hour,
 			WorkMaxParallel: 2,
-			Models:          Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "opus"},
+			Models:          Models{Naming: "haiku", Tasking: "opus", Working: "sonnet", WorkingHard: "opus", Verifying: "sonnet", VerifyingHard: "opus"},
 		},
 	}
 
@@ -190,7 +191,7 @@ func Load(path string) (Config, error) {
 	for _, v := range []struct {
 		value string
 		to    *string
-	}{{m.Naming, &models.Naming}, {m.Tasking, &models.Tasking}, {m.Working, &models.Working}, {m.WorkingHard, &models.WorkingHard}, {m.Verifying, &models.Verifying}} {
+	}{{m.Naming, &models.Naming}, {m.Tasking, &models.Tasking}, {m.Working, &models.Working}, {m.WorkingHard, &models.WorkingHard}, {m.Verifying, &models.Verifying}, {m.VerifyingHard, &models.VerifyingHard}} {
 		if v.value != "" {
 			*v.to = v.value
 		}

@@ -83,7 +83,7 @@ func setup(t *testing.T, steps ...step) *env {
 	}
 	e.id = it.ID
 	e.f = &fakeRunner{t: t, steps: steps}
-	e.w, err = New(e.f, e.store, e.requests, Models{Standard: "std", Hard: "hard", Verify: "ver"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"), filepath.Join(dir, "shots"))
+	e.w, err = New(e.f, e.store, e.requests, Models{Standard: "std", Hard: "hard", Verify: "ver", VerifyHard: "verhard"}, filepath.Join(dir, "ws"), filepath.Join(dir, "wt"), filepath.Join(dir, "shots"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +205,8 @@ func TestHardModel(t *testing.T) {
 	e.f.steps = []step{e.put("x.txt", "x\n"), reply(passed)}
 	d := e.task()
 	d.Difficulty = docs.DifficultyHard
-	if _, err := e.w.Work(context.Background(), d); err != nil || e.f.reqs[0].Model != "hard" {
-		t.Fatalf("model = %s, %v", e.f.reqs[0].Model, err)
+	if _, err := e.w.Work(context.Background(), d); err != nil || len(e.f.reqs) != 2 || e.f.reqs[0].Model != "hard" || e.f.reqs[1].Model != "verhard" {
+		t.Fatalf("reqs = %+v, %v", e.f.reqs, err)
 	}
 }
 
